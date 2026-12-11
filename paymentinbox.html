@@ -258,7 +258,7 @@ function renderJoInfo() {
   box.innerHTML = list.map(j => {
     const i = joInfo[j];
     if (!i) return `<div>${esc(j)} · looking up…</div>`;
-    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the folded laundry list</div>`;
+    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the Combined list yet</div>`;
     return `<div><b>${esc(i.customer || "")}</b> · JO ${esc(j)}${i.amount ? " · ₱" + Number(i.amount).toFixed(2) : ""}</div>`;
   }).join("");
 }

@@ -345,7 +345,7 @@ function piJoInfo_(p) {
   var jos = piParseJos_(p.jos).slice(0, 5);
   var items = jos.map(function (jo) {
     try {
-      var i = piLookupJo_(jo);
+      var i = piJoBasic_(jo);
       return i ? { jo: jo, found: true, customer: i.customer, amount: i.amount } : { jo: jo, found: false };
     } catch (e) { return { jo: jo, found: false, retry: true }; }
   });
@@ -495,17 +495,80 @@ function piFinish_(sh, m, status, replyText, extraCells) {
 
 function piPeso_(n) { return '₱' + Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
-function piLookupJo_(jo) {
-  var res = doGet({ parameter: { JO: jo } });
-  var d = JSON.parse(res.getContent());
-  if (d.result === 'not found') return null;
-  var amount = parseFloat(String(d.colK === undefined ? '' : d.colK).replace(/[^0-9.]/g, ''));
-  var created = null;
-  if (d.JOCreatedDate) {
-    var dt = new Date(String(d.JOCreatedDate).replace(' ', 'T'));
-    if (!isNaN(dt.getTime())) created = dt;
+var PI_COMBINED_ID = '1lgYM5Vi5Atkn2mB28ONnvWVXzNNBTOkCrD2OeSec-bA';   // LavarFreeBieFile, tab "Combined" (the POS master list the Portal and the Audit use)
+
+function piColLetter_(n) {   // 1 -> A, 27 -> AA
+  var out = '';
+  while (n > 0) { var r = (n - 1) % 26; out = String.fromCharCode(65 + r) + out; n = Math.floor((n - 1) / 26); }
+  return out;
+}
+
+/** Which column holds what, found by header name (so a moved column does not break this). Remembered for an hour. */
+function piCombinedCols_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('pi_ccols');
+  if (hit) return JSON.parse(hit);
+  var hdr = (Sheets.Spreadsheets.Values.get(PI_COMBINED_ID, 'Combined!1:1').values || [[]])[0];
+  var find = function (name, fallback) {
+    for (var i = 0; i < hdr.length; i++) if (String(hdr[i]).trim().toLowerCase() === name.toLowerCase()) return i + 1;
+    return fallback;
+  };
+  var cols = { jor: find('JOR', 3), created: find('DATECreatedR', 4), name: find('CustomerNameR', 5), fixed: find('Corrected Names', 22),
+    amount: find('TOTAL AMOUNT', 12), mark: find('SERVICE NAME', 10) };
+  cache.put('pi_ccols', JSON.stringify(cols), 3600);
+  return cols;
+}
+
+function piSerialToDate_(v) {
+  // spreadsheet date/time (Manila wall clock) -> real moment
+  if (typeof v === 'number') return new Date(Math.round((v - 25569) * 86400000) - 8 * 3600000);
+  var d = new Date(String(v).replace(' ', 'T'));
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Customer, JO total and JO created date from the Combined tab (the JO's own row, marked SERVICE NAME).
+ * Remembered for 10 minutes (not-found for 30 seconds) so typing a JO, sending and reading never repeat the search.
+ */
+function piJoBasic_(jo) {
+  var cache = CacheService.getScriptCache();
+  var key = 'pi_jb2_' + jo;
+  var hit = cache.get(key);
+  if (hit) { var h = JSON.parse(hit); return h.nf ? null : { jo: jo, customer: h.customer, amount: h.amount, created: h.created ? new Date(h.created) : null }; }
+
+  var c = piCombinedCols_();
+  var jorL = piColLetter_(c.jor), markL = piColLetter_(c.mark);
+  var b = Sheets.Spreadsheets.Values.batchGet(PI_COMBINED_ID, {
+    ranges: ['Combined!' + jorL + '2:' + jorL, 'Combined!' + markL + '2:' + markL], valueRenderOption: 'UNFORMATTED_VALUE' });
+  var jors = (b.valueRanges[0] && b.valueRanges[0].values) || [];
+  var marks = (b.valueRanges[1] && b.valueRanges[1].values) || [];
+  var out = null;
+  for (var i = jors.length - 1; i >= 0; i--) {                    // newest JOs are at the bottom
+    var v = jors[i] && jors[i][0];
+    if (v === undefined || v === null) continue;
+    if (String(v).trim().replace(/^#/, '') !== jo) continue;
+    var m = marks[i] && marks[i][0];
+    if (String(m === undefined ? '' : m).trim().toUpperCase() !== 'SERVICE NAME') continue;
+    var r = i + 2;
+    var lo = Math.min(c.created, c.name, c.fixed, c.amount), hi = Math.max(c.created, c.name, c.fixed, c.amount);
+    var row = Sheets.Spreadsheets.Values.get(PI_COMBINED_ID, 'Combined!' + piColLetter_(lo) + r + ':' + piColLetter_(hi) + r,
+      { valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER' }).values;
+    var vals = (row && row[0]) || [];
+    var at = function (col) { var x = vals[col - lo]; return x === undefined ? '' : x; };
+    var name = String(at(c.fixed) || '').trim() || String(at(c.name) || '').trim();
+    var amt = typeof at(c.amount) === 'number' ? at(c.amount) : parseFloat(String(at(c.amount)).replace(/[^0-9.\-]/g, ''));
+    var created = at(c.created) === '' ? null : piSerialToDate_(at(c.created));
+    out = { jo: jo, customer: name, amount: isNaN(amt) ? null : amt, created: created };
+    break;
   }
-  return { jo: jo, customer: d.value || '', amount: isNaN(amount) ? null : amount, created: created, uniqueId: d.UniqueID || '' };
+  cache.put(key, JSON.stringify(out ? { customer: out.customer, amount: out.amount, created: out.created ? out.created.toISOString() : '' } : { nf: 1 }), out ? 600 : 30);
+  return out;
+}
+
+function piLookupJo_(jo) {
+  var b = piJoBasic_(jo);
+  if (!b) return null;
+  return { jo: jo, customer: b.customer, amount: b.amount, created: b.created, uniqueId: '' };
 }
 
 function piDupCheck_(ref) {
@@ -561,7 +624,7 @@ function piProcessOne_(sh, m) {
   var joInfo = [];
   for (var j = 0; j < jos.length; j++) {
     var info = piLookupJo_(jos[j]);
-    if (!info) { review.push('JO ' + jos[j] + ' was not found in the folded laundry list (Di pa na-log ng nagtupi).'); continue; }
+    if (!info) { review.push('JO ' + jos[j] + ' was not found in the Combined list yet.'); continue; }
     joInfo.push(info);
   }
   var customer = joInfo.length ? joInfo[0].customer : '';
