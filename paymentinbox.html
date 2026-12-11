@@ -57,15 +57,68 @@
   .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: flex; align-items: center; justify-content: center; z-index: 10; }
   .lightbox img { max-width: 96%; max-height: 92%; }
   .empty { text-align: center; color: var(--mut); margin-top: 40px; }
+  .netbar { background: #fff3cd; color: #7a5600; padding: 6px 12px; font-size: 13px; text-align: center; }
+  .joinfo { font-size: 13px; color: var(--ink); margin: 4px 2px 0; min-height: 4px; }
+  .typing { color: var(--mut); }
+  .dots i { display: inline-block; width: 6px; height: 6px; margin: 0 1px; border-radius: 3px; background: var(--mut); animation: blink 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+  .toolbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
+  .toolbar .seg { display: flex; border: 1px solid var(--green); border-radius: 8px; overflow: hidden; }
+  .toolbar .seg button { border-radius: 0; background: #fff; color: var(--green); padding: 6px 12px; font-size: 13px; }
+  .toolbar .seg button.on { background: var(--green); color: #fff; }
+  .toolbar .sp { flex: 1; }
+  .toolbar .small { padding: 6px 10px; font-size: 13px; }
+  .grp { margin-bottom: 10px; }
+  .grp-h { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #dfe7ee; border-radius: 8px; cursor: pointer; font-weight: 600; user-select: none; position: sticky; top: -10px; z-index: 2; }
+  .grp-h .cnt { font-weight: 400; color: var(--mut); font-size: 13px; }
+  .grp-h .arrow { width: 14px; display: inline-block; transition: transform .15s; }
+  .grp.closed .arrow { transform: rotate(-90deg); }
+  .grp.closed .grp-body { display: none; }
+  .grp-body { padding-top: 8px; }
+  .post { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.12); margin-bottom: 12px; overflow: hidden; }
+  .post-h { display: flex; gap: 10px; align-items: center; padding: 10px 12px 6px; }
+  .avatar { width: 38px; height: 38px; border-radius: 19px; background: var(--green); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; }
+  .post-h .who { flex: 1; min-width: 0; }
+  .post-h .who b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .post-h .who small { color: var(--mut); }
+  .post-b { padding: 0 12px 8px; }
+  .item { padding: 6px 0; border-top: 1px solid #eef1f4; }
+  .item:first-child { border-top: 0; }
+  .item .meta { font-size: 12px; color: var(--mut); margin-bottom: 3px; }
+  .item .txt { white-space: pre-wrap; word-wrap: break-word; }
+  .item.sys { background: #f3f6f9; border-radius: 8px; padding: 8px 10px; margin: 4px 0; border-top: 0; }
+  .thumbs img, .thumbs .pdf { width: 140px; height: 140px; }
+  .post .actions { margin: 6px 0; }
+  .post-f { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #f6f8fa; border-top: 1px solid #eef1f4; flex-wrap: wrap; }
+  .post-f .note { color: var(--mut); font-size: 12px; flex: 1; min-width: 160px; }
+  .post-f button { padding: 6px 10px; font-size: 13px; }
+  .post-f button.del { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+  .banner { background: #c0392b; color: #fff; text-align: center; font-weight: 700; padding: 8px 10px; letter-spacing: .3px; }
+  .post-h { cursor: pointer; }
+  .post .tg { color: var(--mut); width: 14px; transition: transform .15s; }
+  .post.shut .tg { transform: rotate(-90deg); }
+  .post.shut .post-b, .post.shut .post-f { display: none; }
+  .post .peek { display: none; padding: 0 12px 10px 60px; color: var(--mut); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .post.shut .peek { display: block; }
+  .th { display: inline-block; vertical-align: top; margin: 0 4px 6px 0; }
+  .th .lab { display: block; font-size: 11px; color: var(--mut); margin: 2px 0; }
+  .th .lab.pay { color: var(--green-d); font-weight: 700; }
+  .th button { padding: 3px 8px; font-size: 12px; }
+  .composer .files .badge { position: absolute; left: 2px; bottom: 2px; background: var(--green); color: #fff; font-size: 10px; padding: 0 4px; border-radius: 4px; }
+  .hint { font-size: 12px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
 <body>
 <div class="app">
   <div class="top">
-    <button id="backBtn" class="hidden">&larr;</button>
     <h1 id="title">Payment Inbox</h1>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
+
+  <div class="banner">UNDER CONSTRUCTION - DO NOT USE</div>
+
+  <div id="netBar" class="netbar hidden"></div>
 
   <!-- Login -->
   <div id="loginView" class="view">
@@ -78,28 +131,32 @@
     </div>
   </div>
 
-  <!-- Chat list -->
-  <div id="listView" class="view hidden">
-    <div id="chatList"></div>
-    <div id="listEmpty" class="empty hidden">No uploads yet.<br>Tap "New upload" to start.</div>
-    <button class="fab" id="newBtn">+ New upload</button>
+  <!-- Feed: every chat shown in full, newest first -->
+  <div id="feedView" class="view hidden">
+    <div class="toolbar">
+      <div class="seg" id="groupSeg">
+        <button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button>
+      </div>
+      <span class="sp"></span>
+      <button class="ghost small" id="collapseAll">Collapse all</button>
+      <button class="ghost small" id="expandAll">Expand all</button>
+    </div>
+    <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
+    <div id="feed"></div>
+    <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
   </div>
 
-  <!-- One chat -->
-  <div id="chatView" class="view hidden">
-    <div class="msgs" id="msgs"></div>
-    <div id="actionArea"></div>
-  </div>
-
-  <!-- Composer (shared by "new upload" and inside a chat) -->
+  <!-- Composer (always at the bottom) -->
   <div id="composer" class="composer hidden">
     <div class="files" id="fileStrip"></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
+    <div id="joInfo" class="joinfo"></div>
     <div class="line">
       <button class="attach" id="attachBtn" title="Add pictures">📎</button>
-      <input id="noteInput" type="text" placeholder="Note (optional)" />
+      <input id="noteInput" type="text" placeholder="Note (optional). 1st picture = payment screenshot, up to 3" />
       <button id="sendBtn">Send</button>
     </div>
+    <input id="editInput" type="file" accept="image/*,application/pdf" class="hidden" />
     <input id="fileInput" type="file" accept="image/*,application/pdf" multiple class="hidden" />
   </div>
 </div>
@@ -123,9 +180,7 @@ let chatsCache = [];
 let pollTimer = null, flushTimer = null, flushing = false;
 const picCache = {};
 
-// ====================================================================
-//  Small helpers
-// ====================================================================
+
 function toast(msg, ms = 4500) {
   const t = document.createElement("div");
   t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
@@ -151,13 +206,15 @@ async function api(action, fields = {}) {
   if (session) body.append("token", session.token);
   for (const k in fields) body.append(k, fields[k]);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 60000);
+  const timer = setTimeout(() => ctl.abort(), 90000);
   try {
     const res = await fetch(INBOX_URL, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal });
     const data = await res.json();
+    netOk = true;
     if (data.result === "auth") { logout(true); }
     return data;
-  } finally { clearTimeout(timer); }
+  } catch (e) { netOk = false; throw e; }
+  finally { clearTimeout(timer); }
 }
 
 // ====================================================================
@@ -198,9 +255,8 @@ function loadSession() {
   try { const s = JSON.parse(sessionStorage.getItem("pi_session") || "null"); if (s && s.expiresAt > Date.now()) session = s; } catch (e) {}
 }
 function show(view) {
-  ["loginView", "listView", "chatView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
-  $("composer").classList.toggle("hidden", !(view === "chatView" || (view === "listView" && $("composer").dataset.new === "1")));
-  $("backBtn").classList.toggle("hidden", view !== "chatView" && !(view === "listView" && $("composer").dataset.new === "1"));
+  ["loginView", "feedView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  $("composer").classList.toggle("hidden", view === "loginView");
   $("logoutBtn").classList.toggle("hidden", view === "loginView");
 }
 async function doLogin() {
@@ -218,119 +274,275 @@ async function doLogin() {
 }
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
-  session = null; sessionStorage.removeItem("pi_session");
-  clearInterval(pollTimer);
-  currentChat = null; $("composer").dataset.new = "0";
+  session = null; sessionStorage.removeItem("pi_session"); feed = [];
   show("loginView"); $("title").textContent = "Payment Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
 function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000; saveSession(); } }
 
 // ====================================================================
-//  Chat list
+//  Customer name lookup (shown as soon as the JO# is typed)
 // ====================================================================
-async function loadChats() {
-  const r = await api("inboxChats").catch(() => null);
-  if (!r || r.result !== "success") return;
-  bump(); chatsCache = r.chats; renderChats();
+let joInfo = {};                       // jo -> { found, customer, amount }
+try { joInfo = JSON.parse(sessionStorage.getItem("pi_jo") || "{}"); } catch (e) {}
+function josOf(text) { const seen = {}, out = []; String(text || "").split(/[^0-9]+/).forEach(t => { if (t && !seen[t]) { seen[t] = 1; out.push(t); } }); return out; }
+function customerFor(josText) {
+  const names = [];
+  josOf(josText).forEach(j => { const i = joInfo[j]; if (i && i.found && i.customer && names.indexOf(i.customer) < 0) names.push(i.customer); });
+  return names.join(" / ");
 }
-async function renderChats() {
-  const pending = await db.all();
-  const box = $("chatList"); box.innerHTML = "";
-  const items = chatsCache.slice();
-  items.forEach(c => {
-    const d = document.createElement("div"); d.className = "chat-item";
-    d.innerHTML = `<div class="row"><b>JO ${esc(c.jos.replace(/,/g, ", "))}</b><small>${esc(fmtTime(c.lastActivity))}</small></div>
-      <div class="row"><small>${esc(c.customer || "")}</small><span class="chip ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></div>
-      <div class="last">${esc((c.lastText || "").replace(/\n/g, " "))}</div>`;
-    d.onclick = () => openChat(c.chatId, c.jos);
-    box.appendChild(d);
-  });
-  pending.filter(p => !p.chatId).forEach(p => {
-    const d = document.createElement("div"); d.className = "chat-item";
-    d.innerHTML = `<div class="row"><b>JO ${esc(p.jos)}</b><span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span></div>`;
-    box.prepend(d);
-  });
-  $("listEmpty").classList.toggle("hidden", items.length + pending.length > 0);
+let joTimer = null;
+function onJoInput() {
+  clearTimeout(joTimer);
+  joTimer = setTimeout(refreshJoInfo, 500);
+  renderJoInfo();
+}
+function renderJoInfo() {
+  const box = $("joInfo"); const list = josOf($("joInput").value).slice(0, 5);
+  box.innerHTML = list.map(j => {
+    const i = joInfo[j];
+    if (!i) return `<div>${esc(j)} · looking up…</div>`;
+    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the Combined list yet</div>`;
+    return `<div><b>${esc(i.customer || "")}</b> · JO ${esc(j)}${i.amount ? " · ₱" + Number(i.amount).toFixed(2) : ""}</div>`;
+  }).join("");
+}
+async function refreshJoInfo() {
+  const need = josOf($("joInput").value).slice(0, 5).filter(j => !joInfo[j] || joInfo[j].retry);
+  if (!need.length || !session) return;
+  try {
+    const r = await api("inboxJoInfo", { jos: need.join(",") });
+    if (r.result === "success") {
+      r.items.forEach(i => { joInfo[i.jo] = i; });
+      try { sessionStorage.setItem("pi_jo", JSON.stringify(joInfo)); } catch (e) {}
+      renderJoInfo();
+    }
+  } catch (e) { /* offline: the lookup is only a convenience; the server looks the JO up again */ }
 }
 
 // ====================================================================
-//  One chat
+//  Connection bar + cached copies (so the page still shows something offline)
 // ====================================================================
-let chatData = null;
-async function openChat(chatId, jos) {
-  currentChat = chatId; $("composer").dataset.new = "0";
-  $("joInput").value = jos ? jos.replace(/,/g, " ") : ""; $("joInput").readOnly = true;
-  $("title").textContent = "JO " + (jos || "").replace(/,/g, ", ");
-  show("chatView"); $("msgs").innerHTML = '<div class="empty">Loading…</div>';
-  await loadChat(true);
+let netOk = true;
+async function updateBanner() {
+  const pend = (await db.all()).length;
+  const bar = $("netBar");
+  if (!netOk || !navigator.onLine) {
+    bar.textContent = "No connection. " + (pend ? pend + " upload(s) are saved on this phone and will send by themselves." : "Trying again…");
+    bar.classList.remove("hidden");
+  } else if (pend) {
+    bar.textContent = pend + " upload(s) sending…"; bar.classList.remove("hidden");
+  } else bar.classList.add("hidden");
 }
-async function loadChat(scroll) {
-  if (!currentChat) return;
-  const r = await api("inboxMessages", { chatId: currentChat }).catch(() => null);
-  if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
-  bump(); chatData = r; await renderChat(scroll);
+function cacheSet(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function cacheGet(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch (e) { return null; } }
+
+
+// ====================================================================
+//  Feed (Facebook-style: every chat is a post, shown in full)
+// ====================================================================
+let feed = [];                 // chats from the server, newest activity first
+let skew = 0;                  // server clock minus this phone's clock
+let deleteMinutes = 30;
+let sendingId = null;          // upload that is on its way right now
+let groupMode = localStorage.getItem("pi_group") || "day";
+const THUMB = {};              // fileId -> data url (small picture)
+const FULL = {};               // fileId -> data url (full size)
+
+function manilaYmd(iso) {
+  const d = new Date(iso); if (isNaN(d)) return "";
+  return d.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 }
-async function renderChat(scroll) {
-  const wrap = $("msgs"); const nearBottom = wrap.parentElement.scrollHeight - wrap.parentElement.scrollTop - wrap.parentElement.clientHeight < 120;
-  wrap.innerHTML = "";
-  if (chatData.customer) $("title").textContent = "JO " + chatData.jos.replace(/,/g, ", ") + " · " + chatData.customer;
-  chatData.messages.forEach(m => {
-    const d = document.createElement("div");
-    d.className = "msg " + (m.kind === "system" ? "system" : "mine");
-    let html = `<div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
+function groupOf(iso, mode) {
+  const ymd = manilaYmd(iso);
+  if (!ymd) return { key: "?", label: "Unknown date", sort: "" };
+  const [y, m, d] = ymd.split("-").map(Number);
+  if (mode === "month") {
+    return { key: "m" + ymd.slice(0, 7), sort: ymd.slice(0, 7), label: new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-PH", { timeZone: "UTC", month: "long", year: "numeric" }) };
+  }
+  if (mode === "week") {
+    const dt = new Date(Date.UTC(y, m - 1, d)); const dow = (dt.getUTCDay() + 6) % 7;      // Monday = 0
+    const mon = new Date(dt.getTime() - dow * 86400000), sun = new Date(mon.getTime() + 6 * 86400000);
+    const f = (x) => x.toLocaleDateString("en-PH", { timeZone: "UTC", month: "short", day: "numeric" });
+    return { key: "w" + mon.toISOString().slice(0, 10), sort: mon.toISOString().slice(0, 10), label: "Week of " + f(mon) + " – " + f(sun) };
+  }
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const today = manilaYmd(new Date().toISOString()), yest = manilaYmd(new Date(Date.now() - 86400000).toISOString());
+  const nice = dt.toLocaleDateString("en-PH", { timeZone: "UTC", weekday: "short", month: "long", day: "numeric", year: "numeric" });
+  return { key: "d" + ymd, sort: ymd, label: (ymd === today ? "Today · " : ymd === yest ? "Yesterday · " : "") + nice };
+}
+function collapsedSet() { try { return new Set(JSON.parse(localStorage.getItem("pi_collapsed") || "[]")); } catch (e) { return new Set(); } }
+function shutPosts() { try { return new Set(JSON.parse(localStorage.getItem("pi_shut") || "[]")); } catch (e) { return new Set(); } }
+function saveCollapsed(s) { localStorage.setItem("pi_collapsed", JSON.stringify(Array.from(s).slice(-400))); }
+
+function chatStatus(c) {
+  const ups = c.messages.filter(m => m.kind === "upload");
+  if (!ups.length) return c.status || "Queued";
+  const order = ["NeedsReview", "Failed", "ReadyToConfirm", "Reading", "Queued", "Rejected", "Saved"];
+  for (const s of order) if (ups.some(m => m.status === s)) return s;
+  return ups[ups.length - 1].status;
+}
+
+async function loadFeed() {
+  const r = await api("inboxFeed").catch(() => null);
+  if (!r || r.result !== "success") { if (r && r.result === "error" && r.error) toast(r.error); return; }
+  bump(); skew = (r.now || Date.now()) - Date.now(); deleteMinutes = r.deleteMinutes || 30;
+  feed = r.chats; cacheSet("pi_feed", { chats: feed, skew, deleteMinutes });
+  await renderFeed();
+}
+
+function postHtml(c, pend) {
+  const cust = c.customer || customerFor(c.jos) || "";
+  const st = chatStatus(c);
+  const initial = (cust || "J").trim().charAt(0).toUpperCase();
+  let html = `<div class="post-h"><div class="avatar">${esc(initial)}</div><div class="who"><b>${esc(cust || ("JO " + String(c.jos).replace(/,/g, ", ")))}</b>
+    <small>${cust ? "JO " + esc(String(c.jos).replace(/,/g, ", ")) + " · " : ""}${esc(fmtTime(c.startedAt || c.lastActivity))}</small></div>
+    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc(((c.messages.filter(m => m.kind === "system").pop() || {}).text || "").replace(/\n/g, " "))}</div><div class="post-b">`;
+  let reading = false;
+  c.messages.forEach(m => {
     if (m.kind === "upload") {
-      html += `<div><b>JO ${esc(m.jos.replace(/,/g, ", "))}</b></div>`;
-      if (m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map(id => `<img data-pic="${esc(id)}" alt="">`).join("")}</div>`;
-      if (m.note) html += `<div>${esc(m.note)}</div>`;
+      html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
+      const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
+      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 ? " pay" : ""}">${i === 0 ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
+      if (m.note) html += `<div class="txt">${esc(m.note)}</div>`;
       html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
-    } else { html += esc(m.text); }
-    d.innerHTML = html; wrap.appendChild(d);
+      if (m.status === "ReadyToConfirm") {
+        const p = (m.payments || [])[0];
+        html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
+          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
+      }
+      if (m.status === "Queued" || m.status === "Reading") reading = true;
+      html += `</div>`;
+    } else {
+      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(m.text)}</div></div>`;
+    }
   });
-  // local, not-yet-sent uploads
-  const pend = (await db.all()).filter(p => p.chatId === currentChat);
   pend.forEach(p => {
-    const d = document.createElement("div"); d.className = "msg mine";
-    d.innerHTML = `<div class="meta">${esc(session.name)} · now</div><div><b>JO ${esc(p.jos)}</b></div>
-      <div class="thumbs">${p.files.map(f => `<img src="${f.url || ""}" alt="">`).join("")}</div>
-      <span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span>`;
-    wrap.appendChild(d);
+    const sending = sendingId === p.uploadId && navigator.onLine;
+    html += `<div class="item"><div class="meta">${esc(session ? session.name : "")} · now</div>
+      <div class="thumbs">${p.files.map(f => f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf">PDF</div>`).join("")}</div>${p.note ? `<div class="txt">${esc(p.note)}</div>` : ""}
+      <span class="chip Sending">${sending ? "Sending…" : "Waiting for signal, will keep trying"}</span>${p.lastError ? `<div class="meta">${esc(p.lastError)}</div>` : ""}</div>`;
   });
-  // confirm buttons
-  const area = $("actionArea"); area.innerHTML = "";
-  chatData.messages.filter(m => m.kind === "upload" && m.status === "ReadyToConfirm").forEach(m => {
-    const p = (m.payments || [])[0];
-    const a = document.createElement("div"); a.className = "actions";
-    a.innerHTML = `<b>Confirm JO ${esc(m.jos.replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
-      <div class="btns"><button data-ok>Confirm</button><button class="ghost" data-no style="color:#c0392b;border-color:#c0392b">Not right</button></div>`;
-    a.querySelector("[data-ok]").onclick = (ev) => confirmUpload(m.msgId, "confirm", ev.target);
-    a.querySelector("[data-no]").onclick = (ev) => {
-      const note = prompt("What is not right? (optional)") ; if (note === null) return; confirmUpload(m.msgId, "reject", ev.target, note);
-    };
-    area.appendChild(a);
-  });
-  lazyPictures();
-  if (scroll || nearBottom) wrap.parentElement.scrollTop = wrap.parentElement.scrollHeight;
+  if (reading) html += `<div class="item sys typing">Reading the screenshot <span class="dots"><i></i><i></i><i></i></span></div>`;
+  html += `</div><div class="post-f">`;
+  if (c.chatId) {
+    const left = Math.ceil((c.deleteUntil - (Date.now() + skew)) / 60000);
+    if (c.canDelete && left > 0) html += `<span class="note">🗑 Delete available for ${left} more min (30 min after you start a chat).</span><button class="del" data-del="${esc(c.chatId)}">Delete chat</button>`;
+    else if (c.hasSaved) html += `<span class="note">Saved to the Delivery tab, so it cannot be deleted here. Ask Sir Will.</span>`;
+    else html += `<span class="note">Delete is only available for ${deleteMinutes} minutes after a chat is started.</span>`;
+  } else html += `<span class="note">Sending…</span>`;
+  if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
+  html += `<button class="ghost" data-add="${esc(c.jos)}">+ Add upload</button></div>`;
+  return html;
 }
+
+async function renderFeed() {
+  const box = $("feed");
+  const pending = await db.all();
+  const known = new Set(feed.map(c => String(c.chatId)));
+  // drafts: uploads on this phone whose chat does not exist yet (grouped per JO)
+  const drafts = {};
+  pending.forEach(p => {
+    if (p.chatId && known.has(String(p.chatId))) return;
+    const k = p.jos; (drafts[k] = drafts[k] || []).push(p);
+  });
+  const items = feed.map(c => ({ c, pend: pending.filter(p => String(p.chatId) === String(c.chatId)), t: c.startedAt || c.lastActivity }));
+  Object.keys(drafts).forEach(k => {
+    const first = drafts[k][0];
+    items.push({ c: { chatId: "", jos: k, customer: first.customer || customerFor(k), startedAt: new Date(first.createdAt).toISOString(), messages: [] }, pend: drafts[k], t: new Date(first.createdAt).toISOString() });
+  });
+  items.sort((a, b) => (a.t < b.t ? 1 : -1));
+  const groups = {}; const order = [];
+  items.forEach(it => {
+    const g = groupOf(it.t, groupMode);
+    if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); }
+    groups[g.key].items.push(it);
+  });
+  order.sort((a, b) => (groups[a].g.sort < groups[b].g.sort ? 1 : -1));
+  const closed = collapsedSet();
+  const scTop = $("feedView").scrollTop;
+  box.innerHTML = "";
+  order.forEach(k => {
+    const grp = groups[k];
+    const el = document.createElement("div"); el.className = "grp" + (closed.has(k) ? " closed" : ""); el.dataset.key = k;
+    const needs = grp.items.filter(it => /ReadyToConfirm|NeedsReview|Failed/.test(chatStatus(it.c))).length;
+    el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " need attention" : ""}</span></div><div class="grp-body"></div>`;
+    const body = el.querySelector(".grp-body");
+    grp.items.forEach(it => { const p = document.createElement("div"); const pk = it.c.chatId || ("d" + it.c.jos); p.className = "post" + (shutPosts().has(pk) ? " shut" : ""); p.innerHTML = postHtml(it.c, it.pend); p.querySelector(".post-h").onclick = () => { const s2 = shutPosts(); if (s2.has(pk)) s2.delete(pk); else s2.add(pk); localStorage.setItem("pi_shut", JSON.stringify(Array.from(s2).slice(-400))); p.classList.toggle("shut"); }; body.appendChild(p); });
+    el.querySelector(".grp-h").onclick = () => { const s = collapsedSet(); if (s.has(k)) s.delete(k); else s.add(k); saveCollapsed(s); el.classList.toggle("closed"); };
+    box.appendChild(el);
+  });
+  $("feedEmpty").classList.toggle("hidden", items.length > 0);
+  box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
+  box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
+  box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
+  box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
+  box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
+  box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
+  $("feedView").scrollTop = scTop;
+  lazyPictures();
+  $("groupSeg").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.g === groupMode));
+  // keep for the buttons "Collapse all / Expand all"
+  box._keys = order;
+}
+
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
-  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection." }));
+  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
   if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent to Sir Will.");
-  btn.disabled = false; loadChat(true); loadChats();
+  btn.disabled = false; loadFeed();
 }
+let editTarget = null;
+async function editCall(fields, okMsg) {
+  const r = await api("inboxEdit", fields).catch(() => ({ result: "error", error: "No connection. Please try again." }));
+  if (r.result !== "success") toast(r.error || "Could not change it.", 8000); else { toast(okMsg); api("inboxKick").catch(() => {}); }
+  loadFeed();
+}
+async function changeJo(parts) {
+  const v = prompt("Correct JO# for this chat (it will be checked again):", String(parts[2]).replace(/,/g, " "));
+  if (v === null || !josOf(v).length) return;
+  if (josOf(v).join(",") === String(parts[2])) return;
+  editCall({ uploadId: parts[1], jos: josOf(v).join(" ") }, "JO changed. Checking again…");
+}
+async function replacePicture(file) {
+  if (!editTarget) return; const [uploadId, slot] = editTarget; editTarget = null;
+  let f; try { f = await fileToCompressed(file); } catch (e) { toast(e.message); return; }
+  toast("Uploading the picture…", 2500);
+  editCall({ uploadId, slot, f0: f.b64, m0: f.mime }, Number(slot) === 0 ? "Payment screenshot replaced. Reading it again…" : "Picture saved.");
+}
+async function deleteChat(chatId, btn) {
+  if (!confirm("Delete this chat and its uploads? This cannot be undone.")) return;
+  btn.disabled = true;
+  const r = await api("inboxDeleteChat", { chatId }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
+  if (r.result !== "success") toast(r.error || "Could not delete.", 7000); else toast("Chat deleted.");
+  btn.disabled = false; loadFeed();
+}
+
 async function lazyPictures() {
   const imgs = Array.from(document.querySelectorAll("img[data-pic]"));
   for (const img of imgs) {
     const id = img.dataset.pic;
-    if (picCache[id]) { img.src = picCache[id]; continue; }
+    const hook = () => { img.onclick = () => openLightbox(id, img.src); };
+    if (THUMB[id]) { img.src = THUMB[id]; hook(); continue; }
+    if (THUMB[id] === "") { img.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" })); continue; }
+    if (id in THUMB) continue;                                   // already being fetched
+    THUMB[id] = undefined;
     api("inboxPicture", { fileId: id }).then(r => {
-      if (r && r.result === "success") { picCache[id] = r.mime === "application/pdf" ? "" : `data:${r.mime};base64,${r.data}`; img.src = picCache[id]; if (!picCache[id]) img.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" })); }
-    }).catch(() => {});
-    img.onclick = () => { if (img.src) openLightbox(img.src); };
+      if (r && r.result === "success") {
+        THUMB[id] = r.mime === "application/pdf" ? "" : `data:${r.mime};base64,${r.data}`;
+        document.querySelectorAll("img[data-pic]").forEach(i => {
+          if (i.dataset.pic !== id) return;
+          if (!THUMB[id]) i.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" }));
+          else { i.src = THUMB[id]; i.onclick = () => openLightbox(id, i.src); }
+        });
+      } else delete THUMB[id];
+    }).catch(() => { delete THUMB[id]; });
   }
 }
-function openLightbox(src) {
-  const d = document.createElement("div"); d.className = "lightbox"; d.innerHTML = `<img src="${src}" alt="">`; d.onclick = () => d.remove(); document.body.appendChild(d);
+function openLightbox(id, thumbSrc) {
+  const d = document.createElement("div"); d.className = "lightbox"; d.innerHTML = `<img src="${FULL[id] || thumbSrc}" alt="">`; d.onclick = () => d.remove(); document.body.appendChild(d);
+  if (!FULL[id]) api("inboxPicture", { fileId: id, full: "1" }).then(r => {
+    if (r && r.result === "success" && r.mime !== "application/pdf") { FULL[id] = `data:${r.mime};base64,${r.data}`; const i = d.querySelector("img"); if (i && d.isConnected) i.src = FULL[id]; }
+  }).catch(() => {});
 }
 
 // ====================================================================
@@ -346,10 +558,10 @@ function fileToCompressed(file) {
     fr.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const max = 1600; let w = img.width, h = img.height;
+        const max = 1400; let w = img.width, h = img.height;       // smaller picture = faster on a weak connection
         if (w > max || h > max) { const k = max / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
         const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, 0, 0, w, h);
-        const url = c.toDataURL("image/jpeg", 0.8);
+        const url = c.toDataURL("image/jpeg", 0.75);
         resolve({ mime: "image/jpeg", b64: url.split(",")[1], url });
       };
       img.onerror = () => reject(new Error("Could not read that picture."));
@@ -361,6 +573,7 @@ function fileToCompressed(file) {
 async function addFiles(list) {
   for (const f of Array.from(list)) {
     if (!/^image\//.test(f.type) && f.type !== "application/pdf") continue;
+    if (composerFiles.length >= 3) { toast("Up to 3 pictures. The 1st one must be the payment screenshot."); break; }
     try { composerFiles.push(await fileToCompressed(f)); } catch (e) { toast(e.message); }
   }
   renderStrip();
@@ -369,83 +582,115 @@ function renderStrip() {
   const s = $("fileStrip"); s.innerHTML = "";
   composerFiles.forEach((f, i) => {
     const d = document.createElement("div"); d.className = "f";
-    d.innerHTML = (f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf" style="width:56px;height:56px">PDF</div>`) + `<button class="x" data-i="${i}">×</button>`;
+    d.innerHTML = (f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf" style="width:56px;height:56px">PDF</div>`) + `<button class="x" data-i="${i}">×</button>` + (i === 0 ? `<span class="badge">Payment</span>` : "");
     d.querySelector(".x").onclick = () => { composerFiles.splice(i, 1); renderStrip(); };
     s.appendChild(d);
   });
 }
+function sameJos(a, b) { const x = josOf(a).sort().join(","), y = josOf(b).sort().join(","); return x && x === y; }
 async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
   if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
-  const rec = { uploadId: newId(), jos, note: $("noteInput").value.trim(), chatId: currentChat || "", files: composerFiles.slice(), createdAt: Date.now() };
+  const existing = feed.filter(c => sameJos(c.jos, jos))[0];
+  const rec = { uploadId: newId(), jos: josOf(jos).join(" "), note: $("noteInput").value.trim(), chatId: existing ? existing.chatId : "",
+    customer: customerFor(jos), files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
-  composerFiles = []; renderStrip(); $("noteInput").value = "";
-  if (!currentChat) { $("joInput").value = ""; $("composer").dataset.new = "0"; show("listView"); $("title").textContent = "Payment Inbox"; renderChats(); }
-  else renderChat(true);
-  flushOutbox();
+  composerFiles = []; renderStrip(); $("noteInput").value = ""; $("joInput").value = ""; renderJoInfo();
+  await renderFeed();                          // the post shows up at once, like a chat app
+  $("feedView").scrollTop = 0;
+  updateBanner();
+  flushOutbox(true);
 }
-async function flushOutbox() {
-  if (flushing || !session || !navigator.onLine) return;
+function backoff(tries) { return Math.min(30000, 1500 * Math.pow(2, Math.min(tries, 5))); }
+async function flushOutbox(force) {
+  if (flushing || !session) return;
   flushing = true;
+  let touched = false;
   try {
-    const items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
-    for (const rec of items) {
+    let items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
+    while (items.length) {
+      const rec = items.shift();
+      if (!force && rec.nextTry && rec.nextTry > Date.now()) break;          // not time to retry yet: keep order
       const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length };
       rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
+      sendingId = rec.uploadId; touched = true;
+      renderFeed();
       let r;
-      try { r = await api("inboxUpload", fields); } catch (e) { break; }          // no signal: keep it, try again later
-      if (r.result === "auth") break;
-      if (r.result === "success") { await db.del(rec.uploadId); bump(); }
-      else if (r.result === "redirect") {
-        await db.del(rec.uploadId);
-        toast(r.message, 7000);
-        composerFiles = rec.files.slice(); renderStrip();
-        $("noteInput").value = rec.note; await loadChats();
-        const c = chatsCache.find(x => x.chatId === r.chatId); openChat(r.chatId, c ? c.jos : rec.jos); renderStrip();
+      try { r = await api("inboxUpload", fields); }
+      catch (e) {                                                              // no signal / weak signal: keep it and keep trying
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "";
+        await db.put(rec); sendingId = null; break;
+      }
+      sendingId = null;
+      if (r.result === "auth") break;                                          // logged out: the upload stays saved and goes after the next login
+      if (r.result === "success") {
+        await db.del(rec.uploadId); bump();
+        if (r.moved) toast("JO " + rec.jos + " already has a chat, so your upload was added there.", 7000);
+        items.forEach(o => { if (!o.chatId && o.jos === rec.jos) { o.chatId = r.chatId; db.put(o); } });
+        api("inboxKick").catch(() => {});                                       // start reading right now
+        await loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
-      } else { await db.del(rec.uploadId); toast(r.error || "Upload failed. Please try again.", 7000); }
+      } else if (r.result === "error" && /Type the JO|at least one screenshot/i.test(r.error || "")) {
+        await db.del(rec.uploadId); toast(r.error, 7000);
+      } else {                                                                 // any other server hiccup: never throw the upload away
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "Server busy, trying again…";
+        await db.put(rec); break;
+      }
     }
-  } finally { flushing = false; }
-  if (currentChat) loadChat(true); loadChats();
+  } finally { flushing = false; sendingId = null; }
+  if (touched) renderFeed();
+  updateBanner();
 }
 
 // ====================================================================
 //  App start / polling / events
 // ====================================================================
+let pollOn = false;
+async function pollLoop() {
+  if (!pollOn) return;
+  let delay = 10000;
+  try {
+    if (session) {
+      if (session.expiresAt < Date.now()) { logout(true); return; }
+      const pend = (await db.all()).length;
+      const active = pend > 0 || feed.some(c => c.messages.some(m => m.kind === "upload" && !FINAL.has(m.status)));
+      delay = document.hidden ? 30000 : (active ? 2500 : 10000);
+      if (!document.hidden) await loadFeed();
+      if (!netOk) delay = Math.max(delay, 5000);
+    }
+  } catch (e) {}
+  updateBanner();
+  setTimeout(pollLoop, delay);
+}
 function startApp() {
-  $("composer").dataset.new = "0"; currentChat = null; show("listView"); $("title").textContent = "Payment Inbox · " + session.name;
-  loadChats(); flushOutbox();
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (!session) return;
-    if (session.expiresAt < Date.now()) { logout(true); return; }
-    if (document.hidden) return;
-    if (currentChat) { if (!chatData || chatData.messages.some(m => m.kind === "upload" && !FINAL.has(m.status))) loadChat(false); }
-    else loadChats();
-  }, 8000);
+  show("feedView"); $("title").textContent = "Payment Inbox · " + session.name;
+  const c = cacheGet("pi_feed"); if (c) { feed = c.chats || []; skew = c.skew || 0; deleteMinutes = c.deleteMinutes || 30; }
+  renderFeed(); loadFeed(); flushOutbox(true);
+  if (!pollOn) { pollOn = true; setTimeout(pollLoop, 2500); }
 }
 $("loginBtn").onclick = doLogin;
 $("pinInput").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
 $("logoutBtn").onclick = () => logout(false);
-$("newBtn").onclick = () => {
-  currentChat = null; $("joInput").value = ""; $("joInput").readOnly = false; $("composer").dataset.new = "1";
-  $("title").textContent = "New upload"; show("listView"); $("joInput").focus();
-};
-$("backBtn").onclick = () => {
-  currentChat = null; chatData = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false;
-  $("title").textContent = "Payment Inbox · " + session.name; show("listView"); loadChats();
-};
+$("groupSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderFeed(); });
+$("collapseAll").onclick = () => { const s = collapsedSet(); ($("feed")._keys || []).forEach(k => s.add(k)); saveCollapsed(s); renderFeed(); };
+$("expandAll").onclick = () => { const s = collapsedSet(); ($("feed")._keys || []).forEach(k => s.delete(k)); saveCollapsed(s); renderFeed(); };
+$("joInput").addEventListener("input", onJoInput);
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 $("sendBtn").onclick = send;
-window.addEventListener("paste", (e) => { const fs = Array.from(e.clipboardData ? e.clipboardData.files : []); if (fs.length && !$("composer").classList.contains("hidden")) addFiles(fs); });
-["dragover", "dragenter"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); if (!$("composer").classList.contains("hidden")) document.body.classList.add("drop"); }));
+$("editInput").onchange = (e) => { if (e.target.files[0]) replacePicture(e.target.files[0]); e.target.value = ""; };
+function composerOn() { return !$("composer").classList.contains("hidden"); }
+window.addEventListener("paste", (e) => { const fs = Array.from(e.clipboardData ? e.clipboardData.files : []); if (fs.length && composerOn()) addFiles(fs); });
+["dragover", "dragenter"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); if (composerOn()) document.body.classList.add("drop"); }));
 ["dragleave", "drop"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); document.body.classList.remove("drop"); }));
-window.addEventListener("drop", (e) => { if (e.dataTransfer && e.dataTransfer.files.length && !$("composer").classList.contains("hidden")) addFiles(e.dataTransfer.files); });
-window.addEventListener("online", flushOutbox);
-setInterval(flushOutbox, 6000);
+window.addEventListener("drop", (e) => { if (e.dataTransfer && e.dataTransfer.files.length && composerOn()) addFiles(e.dataTransfer.files); });
+window.addEventListener("online", () => { netOk = true; flushOutbox(true); });
+window.addEventListener("offline", () => { netOk = false; updateBanner(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) flushOutbox(true); });
+setInterval(() => flushOutbox(false), 2000);          // keeps trying by itself until every upload has gone through
+setInterval(() => { if (session && !document.hidden) renderFeed(); }, 30000);   // refreshes the delete countdown
 
 loadSession();
 if (session) startApp(); else show("loginView");
