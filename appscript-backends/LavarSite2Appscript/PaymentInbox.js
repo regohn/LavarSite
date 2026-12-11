@@ -668,10 +668,19 @@ function piProcessOne_(sh, m) {
     }
   });
 
-  // JO already has a payment ref? (extra payment, shown as a warning)
-  joInfo.forEach(function (info) {
-    var cur = piExistingRef_(info.jo);
-    if (cur && !/^NOREF/i.test(cur) && cur !== payments[0].ref) review.push('JO ' + info.jo + ' already has a payment (ref ' + cur + '). Is this an extra payment?');
+  // Delivery tab: is this JO already a delivery record (the payment is added to it) or new (a new row is created)?
+  var deliveryLines = [];
+  jos.forEach(function (jo) {
+    var d = piDeliveryInfo_(jo);
+    if (d.error) { deliveryLines.push('JO ' + jo + ': could not check the Delivery tab.'); return; }
+    if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new "Payment Upload" row will be created.'); return; }
+    var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
+    if (d.ref && !/^NOREF/i.test(d.ref) && d.ref !== payments[0].ref) {
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it already has payment ref ' + d.ref + '.');
+      review.push('JO ' + jo + ' already has a payment (ref ' + d.ref + '). Is this an extra payment?');
+    } else {
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + '. The payment will be added to it.');
+    }
   });
 
   var summary = payments.map(function (x) {
@@ -680,9 +689,9 @@ function piProcessOne_(sh, m) {
   var cells = { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Flags: JSON.stringify(flags), Customer: customer, LastError: '' };
 
   if (review.length) {
-    piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\nSir Will needs to look at this first:\n- ' + review.join('\n- '), cells);
+    piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\n' + deliveryLines.join('\n') + '\n\nSir Will needs to look at this first:\n- ' + review.join('\n- '), cells);
   } else {
-    piFinish_(sh, m, 'ReadyToConfirm', 'I read:\n' + summary + '\nJO ' + jos.join(', ') + (customer ? ' · ' + customer : '') +
+    piFinish_(sh, m, 'ReadyToConfirm', 'I read:\n' + summary + '\nJO ' + jos.join(', ') + (customer ? ' · ' + customer : '') + (joTotal ? ' · JO total ' + piPeso_(joTotal) : '') + '\n' + deliveryLines.join('\n') +
       (warn.length ? '\n\n' + warn.map(function (w) { return '⚠ ' + w; }).join('\n') : '') + '\n\nIs this correct? Press Confirm to save it.', cells);
   }
 }
@@ -706,6 +715,28 @@ function piFindDeliveryRow_(d, jo) {
   var col = d.sheet.getRange(2, jorIdx + 1, last - 1, 1).getValues();
   for (var i = 0; i < col.length; i++) if (String(col[i][0]).trim() === String(jo).trim()) return i + 2;
   return -1;
+}
+
+/** What the Delivery tab says about this JO: is there a delivery record, who delivered, when, and which payment ref it already has. */
+function piDeliveryInfo_(jo) {
+  var out = { exists: false, staff: '', when: '', ref: '' };
+  try {
+    var id = PropertiesService.getScriptProperties().getProperty('key');
+    var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
+    var jorIdx = hdr.indexOf('jor'); if (jorIdx < 0) jorIdx = 0;
+    var L = function (i) { return piColLetter_(i + 1); };
+    var col = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + L(jorIdx) + '2:' + L(jorIdx)).values || [];
+    var r = -1;
+    for (var i = 0; i < col.length; i++) if (col[i][0] !== undefined && String(col[i][0]).trim() === String(jo).trim()) { r = i + 2; break; }
+    if (r < 0) return out;
+    var row = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!A' + r + ':' + L(hdr.length - 1) + r).values || [[]])[0];
+    var at = function (name) { var k = hdr.indexOf(name); return k > -1 && row[k] !== undefined ? String(row[k]).trim() : ''; };
+    out.exists = true;
+    out.staff = at('deliverystaff');
+    out.when = at('deliverytimestamp') || at('timestamp');
+    out.ref = at('gcashinfo');
+  } catch (e) { Logger.log('piDeliveryInfo_ error: ' + e); out.error = String(e); }
+  return out;
 }
 
 function piExistingRef_(jo) {
