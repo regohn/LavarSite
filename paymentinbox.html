@@ -142,6 +142,7 @@
       <button class="ghost small" id="collapseAll">Collapse all</button>
       <button class="ghost small" id="expandAll">Expand all</button>
     </div>
+    <input id="filterInput" type="text" placeholder="Search customer or JO#" style="margin-bottom:8px" />
     <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
     <div id="feed"></div>
     <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
@@ -451,9 +452,11 @@ async function renderFeed() {
     const first = drafts[k][0];
     items.push({ c: { chatId: "", jos: k, customer: first.customer || customerFor(k), startedAt: new Date(first.createdAt).toISOString(), messages: [] }, pend: drafts[k], t: new Date(first.createdAt).toISOString() });
   });
-  items.sort((a, b) => (a.t < b.t ? 1 : -1));
+  const q = ($("filterInput").value || "").trim().toLowerCase();
+  const shown = q ? items.filter(it => (String(it.c.customer || "") + " " + customerFor(it.c.jos) + " " + String(it.c.jos).replace(/,/g, " ")).toLowerCase().indexOf(q) > -1) : items;
+  shown.sort((a, b) => (a.t < b.t ? 1 : -1));
   const groups = {}; const order = [];
-  items.forEach(it => {
+  shown.forEach(it => {
     const g = groupOf(it.t, groupMode);
     if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); }
     groups[g.key].items.push(it);
@@ -464,7 +467,7 @@ async function renderFeed() {
   box.innerHTML = "";
   order.forEach(k => {
     const grp = groups[k];
-    const el = document.createElement("div"); el.className = "grp" + (closed.has(k) ? " closed" : ""); el.dataset.key = k;
+    const el = document.createElement("div"); el.className = "grp" + (closed.has(k) && !q ? " closed" : ""); el.dataset.key = k;
     const needs = grp.items.filter(it => /ReadyToConfirm|NeedsReview|Failed/.test(chatStatus(it.c))).length;
     el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " to check" : ""}</span></div><div class="grp-body"></div>`;
     const body = el.querySelector(".grp-body");
@@ -472,7 +475,7 @@ async function renderFeed() {
     el.querySelector(".grp-h").onclick = () => { const s = collapsedSet(); if (s.has(k)) s.delete(k); else s.add(k); saveCollapsed(s); el.classList.toggle("closed"); };
     box.appendChild(el);
   });
-  $("feedEmpty").classList.toggle("hidden", items.length > 0);
+  $("feedEmpty").classList.toggle("hidden", shown.length > 0); $("feedEmpty").innerHTML = q ? "No chats match that." : "No uploads yet.<br>Type a JO# below and add a screenshot.";
   box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
   box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
   box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
@@ -678,6 +681,7 @@ $("groupSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupM
 $("collapseAll").onclick = () => { const s = collapsedSet(); ($("feed")._keys || []).forEach(k => s.add(k)); saveCollapsed(s); renderFeed(); };
 $("expandAll").onclick = () => { const s = collapsedSet(); ($("feed")._keys || []).forEach(k => s.delete(k)); saveCollapsed(s); renderFeed(); };
 $("joInput").addEventListener("input", onJoInput);
+$("filterInput").addEventListener("input", () => renderFeed());
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 $("sendBtn").onclick = send;
