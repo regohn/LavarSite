@@ -101,6 +101,11 @@
   .post.shut .post-b, .post.shut .post-f { display: none; }
   .post .peek { display: none; padding: 0 12px 10px 60px; color: var(--mut); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .post.shut .peek { display: block; }
+  .th { display: inline-block; vertical-align: top; margin: 0 4px 6px 0; }
+  .th .lab { display: block; font-size: 11px; color: var(--mut); margin: 2px 0; }
+  .th .lab.pay { color: var(--green-d); font-weight: 700; }
+  .th button { padding: 3px 8px; font-size: 12px; }
+  .composer .files .badge { position: absolute; left: 2px; bottom: 2px; background: var(--green); color: #fff; font-size: 10px; padding: 0 4px; border-radius: 4px; }
   .hint { font-size: 12px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
@@ -148,9 +153,10 @@
     <div id="joInfo" class="joinfo"></div>
     <div class="line">
       <button class="attach" id="attachBtn" title="Add pictures">📎</button>
-      <input id="noteInput" type="text" placeholder="Note (optional)" />
+      <input id="noteInput" type="text" placeholder="Note (optional). 1st picture = payment screenshot, up to 3" />
       <button id="sendBtn">Send</button>
     </div>
+    <input id="editInput" type="file" accept="image/*,application/pdf" class="hidden" />
     <input id="fileInput" type="file" accept="image/*,application/pdf" multiple class="hidden" />
   </div>
 </div>
@@ -395,7 +401,8 @@ function postHtml(c, pend) {
   c.messages.forEach(m => {
     if (m.kind === "upload") {
       html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
-      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map(id => `<img data-pic="${esc(id)}" alt="">`).join("")}</div>`;
+      const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
+      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 ? " pay" : ""}">${i === 0 ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
       if (m.note) html += `<div class="txt">${esc(m.note)}</div>`;
       html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
       if (m.status === "ReadyToConfirm") {
@@ -423,6 +430,7 @@ function postHtml(c, pend) {
     else if (c.hasSaved) html += `<span class="note">Saved to the Delivery tab, so it cannot be deleted here. Ask Sir Will.</span>`;
     else html += `<span class="note">Delete is only available for ${deleteMinutes} minutes after a chat is started.</span>`;
   } else html += `<span class="note">Sending…</span>`;
+  if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
   html += `<button class="ghost" data-add="${esc(c.jos)}">+ Add upload</button></div>`;
   return html;
 }
@@ -466,6 +474,8 @@ async function renderFeed() {
   $("feedEmpty").classList.toggle("hidden", items.length > 0);
   box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
   box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
+  box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
+  box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
   box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
   box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
   $("feedView").scrollTop = scTop;
@@ -480,6 +490,24 @@ async function confirmUpload(uploadId, decision, btn, note) {
   const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
   if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent to Sir Will.");
   btn.disabled = false; loadFeed();
+}
+let editTarget = null;
+async function editCall(fields, okMsg) {
+  const r = await api("inboxEdit", fields).catch(() => ({ result: "error", error: "No connection. Please try again." }));
+  if (r.result !== "success") toast(r.error || "Could not change it.", 8000); else { toast(okMsg); api("inboxKick").catch(() => {}); }
+  loadFeed();
+}
+async function changeJo(parts) {
+  const v = prompt("Correct JO# for this chat (it will be checked again):", String(parts[2]).replace(/,/g, " "));
+  if (v === null || !josOf(v).length) return;
+  if (josOf(v).join(",") === String(parts[2])) return;
+  editCall({ uploadId: parts[1], jos: josOf(v).join(" ") }, "JO changed. Checking again…");
+}
+async function replacePicture(file) {
+  if (!editTarget) return; const [uploadId, slot] = editTarget; editTarget = null;
+  let f; try { f = await fileToCompressed(file); } catch (e) { toast(e.message); return; }
+  toast("Uploading the picture…", 2500);
+  editCall({ uploadId, slot, f0: f.b64, m0: f.mime }, Number(slot) === 0 ? "Payment screenshot replaced. Reading it again…" : "Picture saved.");
 }
 async function deleteChat(chatId, btn) {
   if (!confirm("Delete this chat and its uploads? This cannot be undone.")) return;
@@ -545,6 +573,7 @@ function fileToCompressed(file) {
 async function addFiles(list) {
   for (const f of Array.from(list)) {
     if (!/^image\//.test(f.type) && f.type !== "application/pdf") continue;
+    if (composerFiles.length >= 3) { toast("Up to 3 pictures. The 1st one must be the payment screenshot."); break; }
     try { composerFiles.push(await fileToCompressed(f)); } catch (e) { toast(e.message); }
   }
   renderStrip();
@@ -553,7 +582,7 @@ function renderStrip() {
   const s = $("fileStrip"); s.innerHTML = "";
   composerFiles.forEach((f, i) => {
     const d = document.createElement("div"); d.className = "f";
-    d.innerHTML = (f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf" style="width:56px;height:56px">PDF</div>`) + `<button class="x" data-i="${i}">×</button>`;
+    d.innerHTML = (f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf" style="width:56px;height:56px">PDF</div>`) + `<button class="x" data-i="${i}">×</button>` + (i === 0 ? `<span class="badge">Payment</span>` : "");
     d.querySelector(".x").onclick = () => { composerFiles.splice(i, 1); renderStrip(); };
     s.appendChild(d);
   });
@@ -651,6 +680,7 @@ $("joInput").addEventListener("input", onJoInput);
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 $("sendBtn").onclick = send;
+$("editInput").onchange = (e) => { if (e.target.files[0]) replacePicture(e.target.files[0]); e.target.value = ""; };
 function composerOn() { return !$("composer").classList.contains("hidden"); }
 window.addEventListener("paste", (e) => { const fs = Array.from(e.clipboardData ? e.clipboardData.files : []); if (fs.length && composerOn()) addFiles(fs); });
 ["dragover", "dragenter"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); if (composerOn()) document.body.classList.add("drop"); }));
