@@ -71,7 +71,8 @@
   .toolbar .small { padding: 6px 10px; font-size: 13px; }
   .grp { margin-bottom: 10px; }
   .grp-h { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #dfe7ee; border-radius: 8px; cursor: pointer; font-weight: 600; user-select: none; position: sticky; top: -10px; z-index: 2; }
-  .grp-h .cnt { font-weight: 400; color: var(--mut); font-size: 13px; }
+  .grp-h > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .grp-h .cnt { margin-left: auto; white-space: nowrap; flex: none; font-size: 12px; font-weight: 400; color: var(--mut); font-size: 13px; }
   .grp-h .arrow { width: 14px; display: inline-block; transition: transform .15s; }
   .grp.closed .arrow { transform: rotate(-90deg); }
   .grp.closed .grp-body { display: none; }
@@ -186,11 +187,11 @@ function toast(msg, ms = 4500) {
   t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), ms);
 }
+function mdy(iso) { const p = new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }).split("-"); return p[1] + "/" + p[2] + "/" + p[0]; }
 function fmtTime(iso) {
   if (!iso) return "";
   const d = new Date(iso); if (isNaN(d)) return "";
-  const opt = { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
-  return d.toLocaleString("en-PH", opt);
+  return mdy(d.toISOString()) + " " + d.toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function newId() { return "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -357,18 +358,18 @@ function groupOf(iso, mode) {
   if (!ymd) return { key: "?", label: "Unknown date", sort: "" };
   const [y, m, d] = ymd.split("-").map(Number);
   if (mode === "month") {
-    return { key: "m" + ymd.slice(0, 7), sort: ymd.slice(0, 7), label: new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-PH", { timeZone: "UTC", month: "long", year: "numeric" }) };
+    return { key: "m" + ymd.slice(0, 7), sort: ymd.slice(0, 7), label: String(m).padStart(2, "0") + "/" + y };
   }
   if (mode === "week") {
     const dt = new Date(Date.UTC(y, m - 1, d)); const dow = (dt.getUTCDay() + 6) % 7;      // Monday = 0
     const mon = new Date(dt.getTime() - dow * 86400000), sun = new Date(mon.getTime() + 6 * 86400000);
-    const f = (x) => x.toLocaleDateString("en-PH", { timeZone: "UTC", month: "short", day: "numeric" });
-    return { key: "w" + mon.toISOString().slice(0, 10), sort: mon.toISOString().slice(0, 10), label: "Week of " + f(mon) + " – " + f(sun) };
+    const f = (x) => { const q = x.toISOString().slice(0, 10).split("-"); return q[1] + "/" + q[2] + "/" + q[0]; };
+    return { key: "w" + mon.toISOString().slice(0, 10), sort: mon.toISOString().slice(0, 10), label: f(mon) + " – " + f(sun) };
   }
   const dt = new Date(Date.UTC(y, m - 1, d));
   const today = manilaYmd(new Date().toISOString()), yest = manilaYmd(new Date(Date.now() - 86400000).toISOString());
-  const nice = dt.toLocaleDateString("en-PH", { timeZone: "UTC", weekday: "short", month: "long", day: "numeric", year: "numeric" });
-  return { key: "d" + ymd, sort: ymd, label: (ymd === today ? "Today · " : ymd === yest ? "Yesterday · " : "") + nice };
+  const nice = String(m).padStart(2, "0") + "/" + String(d).padStart(2, "0") + "/" + y;
+  return { key: "d" + ymd, sort: ymd, label: nice + (ymd === today ? " (Today)" : ymd === yest ? " (Yesterday)" : "") };
 }
 function collapsedSet() { try { return new Set(JSON.parse(localStorage.getItem("pi_collapsed") || "[]")); } catch (e) { return new Set(); } }
 function shutPosts() { try { return new Set(JSON.parse(localStorage.getItem("pi_shut") || "[]")); } catch (e) { return new Set(); } }
@@ -465,7 +466,7 @@ async function renderFeed() {
     const grp = groups[k];
     const el = document.createElement("div"); el.className = "grp" + (closed.has(k) ? " closed" : ""); el.dataset.key = k;
     const needs = grp.items.filter(it => /ReadyToConfirm|NeedsReview|Failed/.test(chatStatus(it.c))).length;
-    el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " need attention" : ""}</span></div><div class="grp-body"></div>`;
+    el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " to check" : ""}</span></div><div class="grp-body"></div>`;
     const body = el.querySelector(".grp-body");
     grp.items.forEach(it => { const p = document.createElement("div"); const pk = it.c.chatId || ("d" + it.c.jos); p.className = "post" + (shutPosts().has(pk) ? " shut" : ""); p.innerHTML = postHtml(it.c, it.pend); p.querySelector(".post-h").onclick = () => { const s2 = shutPosts(); if (s2.has(pk)) s2.delete(pk); else s2.add(pk); localStorage.setItem("pi_shut", JSON.stringify(Array.from(s2).slice(-400))); p.classList.toggle("shut"); }; body.appendChild(p); });
     el.querySelector(".grp-h").onclick = () => { const s = collapsedSet(); if (s.has(k)) s.delete(k); else s.add(k); saveCollapsed(s); el.classList.toggle("closed"); };
