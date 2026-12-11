@@ -45,6 +45,7 @@ function paymentInboxPost_(e) {
   var action = p.action;
   try {
     if (action === 'inboxLogin') return piJson_(piLogin_(p));
+    if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
 
@@ -76,6 +77,7 @@ function inboxSetup() {
   piSheet_(PI_TAB_CHATS, PI_CHAT_HEADERS);
   piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
   piGetUploadFolder_();
+  piAdminSecret_(true);
   // Safety net: every 15 minutes pick up anything that is waiting or stuck.
   var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'processInboxSafety'; });
   if (!has) ScriptApp.newTrigger('processInboxSafety').timeBased().everyMinutes(15).create();
@@ -757,9 +759,25 @@ function piConfirm_(p, sess) {
   }
 }
 
+var PI_PORTAL_FILE_ID = '1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8';   // LavarPaymentsFile (Payments Portal data)
+
+/** Shared secret between this script and the Payments Portal: LavarPaymentsFile tab "InboxAdminKey", cell A2. Created on first use. */
+function piAdminSecret_(create) {
+  var ss = SpreadsheetApp.openById(PI_PORTAL_FILE_ID);
+  var sh = ss.getSheetByName('InboxAdminKey');
+  if (!sh) {
+    if (!create) return '';
+    sh = ss.insertSheet('InboxAdminKey');
+    sh.getRange('A1').setValue('Secret used by the Payments Portal to approve Payment Inbox uploads. Do not share.');
+  }
+  var v = String(sh.getRange('A2').getValue() || '').trim();
+  if (!v && create) { v = Utilities.getUuid() + Utilities.getUuid(); sh.getRange('A2').setValue(v); }
+  return v;
+}
+
 function piAdminOk_(p) {
-  var key = PropertiesService.getScriptProperties().getProperty('INBOX_ADMIN_KEY');
-  return key && String(p.adminKey || '') === key;
+  var key = piAdminSecret_(false);
+  return !!key && String(p.adminKey || '') === key;
 }
 
 /** Used by the Payments Portal review list. Needs Script Property INBOX_ADMIN_KEY (same value in the Portal). */
@@ -771,8 +789,10 @@ function piAdminList_(p) {
     if (m.Status === 'ReadyToConfirm') { try { return JSON.parse(m.Flags || '[]').some(function (f) { return f.type === 'NotConfirmed'; }); } catch (e) { return false; } }
     return false;
   });
+  var lastSystem = {};
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) { if (m.Kind === 'system') lastSystem[String(m.ChatID)] = m.Text; });
   return { result: 'success', items: all.map(function (m) {
-    var o = piMsgOut_(m); o.customer = m.Customer; return o;
+    var o = piMsgOut_(m); o.customer = m.Customer; o.reason = lastSystem[String(m.ChatID)] || ''; return o;
   }) };
 }
 
