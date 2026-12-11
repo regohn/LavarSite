@@ -53,6 +53,8 @@ function paymentInboxPost_(e) {
     if (!sess) return piJson_({ result: 'auth', error: 'Session expired. Please log in again.' });
 
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
+    if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
+    if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
     if (action === 'inboxUpload') return piJson_(piUpload_(p, sess));
     if (action === 'inboxChats') return piJson_(piChats_(p, sess));
     if (action === 'inboxMessages') return piJson_(piMessages_(p, sess));
@@ -211,11 +213,20 @@ function piUpdateCells_(sh, headers, rowNum, patch) {
   }
 }
 
+var PI_LOCK_HELD = false;   // true while this execution already holds the script lock (every web request / trigger run is its own execution)
+
+/** Adds a row at the bottom of PaymentInbox. Takes the script lock for just that moment unless this execution already holds it. */
 function piAppendMsg_(obj) {
-  var sh = piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
-  var row = sh.getLastRow() + 1;
-  piWriteRow_(sh, PI_MSG_HEADERS, row, obj);
-  return row;
+  var lock = null;
+  if (!PI_LOCK_HELD) { lock = LockService.getScriptLock(); lock.waitLock(20000); }
+  try {
+    var sh = piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var row = sh.getLastRow() + 1;
+    piWriteRow_(sh, PI_MSG_HEADERS, row, obj);
+    return row;
+  } finally {
+    if (lock) lock.releaseLock();
+  }
 }
 
 function piNowIso_() { return Utilities.formatDate(new Date(), 'Asia/Manila', "yyyy-MM-dd'T'HH:mm:ssXXX"); }
@@ -246,6 +257,7 @@ function piFindChatForJos_(jos, chats) {
 function piUpload_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
+  PI_LOCK_HELD = true;
   try {
     var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '');
     if (!uploadId) return { result: 'error', error: 'Missing upload id.' };
@@ -280,17 +292,16 @@ function piUpload_(p, sess) {
         message: 'JO ' + jos.join(', ') + ' already has an upload chat started by ' + existing.StartedBy + '. Ask ' + existing.StartedBy + ' to continue it, or ask Sir Will.' };
     }
 
-    // Rule: one chat per JO. If the typed JO already has a chat and the upload was not made inside it,
-    // say so in that chat and tell the page to move the staff member there.
+    // Rule: one chat per JO. If the JO already has a chat (the staff member's own), the upload goes into that chat
+    // and the chat says so.
+    var moved = false;
     if (existing && givenChat !== String(existing.ChatID)) {
+      moved = true;
       piAppendMsg_({
         MsgID: piNewId_('S'), ChatID: existing.ChatID, Time: now, Sender: 'System', Kind: 'system',
-        Text: 'JO ' + jos.join(', ') + ' already has this chat. ' + sess.name + ' tried to upload from another chat, so please upload here.',
+        Text: 'JO ' + jos.join(', ') + ' already has this chat, so the new upload was added here.',
         JOs: jos.join(',')
       });
-      piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, existing._row, { LastActivity: now });
-      return { result: 'redirect', chatId: existing.ChatID,
-        message: 'JO ' + jos.join(', ') + ' already has a chat. Please upload it there.' };
     }
 
     var chatId, chatRow;
@@ -321,11 +332,24 @@ function piUpload_(p, sess) {
       Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0
     });
     piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, chatRow, { LastActivity: now, Status: 'Queued', LastText: 'Waiting to be read' });
-    piScheduleRun_(20);
-    return { result: 'success', uploadId: uploadId, chatId: chatId };
+    piScheduleRun_(60);
+    return { result: 'success', uploadId: uploadId, chatId: chatId, moved: moved };
   } finally {
+    PI_LOCK_HELD = false;
     lock.releaseLock();
   }
+}
+
+/** Customer name (and JO total) for the JO#s typed in the page, so the staff member sees who it is before sending. */
+function piJoInfo_(p) {
+  var jos = piParseJos_(p.jos).slice(0, 5);
+  var items = jos.map(function (jo) {
+    try {
+      var i = piLookupJo_(jo);
+      return i ? { jo: jo, found: true, customer: i.customer, amount: i.amount } : { jo: jo, found: false };
+    } catch (e) { return { jo: jo, found: false, retry: true }; }
+  });
+  return { result: 'success', items: items };
 }
 
 // ------------------------------------------------------------------
@@ -410,8 +434,15 @@ function processInboxSafety() {
 
 function processInbox() {
   piClearRunTriggers_();
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) { piScheduleRun_(60); return; }
+  piRunQueue_(false);
+}
+
+/** Reads every waiting upload. fromKick = the page asked for it right after an upload (no trigger needed if someone else is already reading). */
+function piRunQueue_(fromKick) {
+  // A cache flag (not the script lock) marks "someone is already reading", so uploads and Confirm are never held up by a slow read.
+  var cache = CacheService.getScriptCache();
+  if (cache.get('pi_runner')) { if (!fromKick) piScheduleRun_(60); return; }
+  cache.put('pi_runner', '1', 300);
   var started = new Date().getTime();
   try {
     while (new Date().getTime() - started < 4 * 60 * 1000) {          // stop well before the 6 minute limit
@@ -429,7 +460,7 @@ function processInbox() {
     }
     piScheduleRun_(10);        // time ran out, rows remain
   } finally {
-    lock.releaseLock();
+    cache.remove('pi_runner');
   }
 }
 
@@ -489,6 +520,8 @@ function piDupCheck_(ref) {
 }
 
 function piProcessOne_(sh, m) {
+  var cur = String(sh.getRange(m._row, PI_MSG_HEADERS.indexOf('Status') + 1).getValue());
+  if (cur !== 'Queued') return;
   var attempts = (parseInt(m.Attempts, 10) || 0) + 1;
   piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Reading', Attempts: attempts });
   m.Attempts = attempts;
@@ -751,6 +784,7 @@ function piSave_(sh, m, who, viaReview) {
 function piConfirm_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
+  PI_LOCK_HELD = true;
   try {
     var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
     var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId); })[0];
@@ -773,6 +807,7 @@ function piConfirm_(p, sess) {
     piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
     return { result: 'success', status: 'Saved' };
   } finally {
+    PI_LOCK_HELD = false;
     lock.releaseLock();
   }
 }
@@ -818,6 +853,7 @@ function piAdminDecision_(p) {
   if (!piAdminOk_(p)) return { result: 'error', error: 'Not allowed.' };
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
+  PI_LOCK_HELD = true;
   try {
     var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
     var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId); })[0];
@@ -842,6 +878,7 @@ function piAdminDecision_(p) {
     piFinish_(rows.sheet, m, 'Saved', 'Approved by ' + who + (note ? ' (' + note + ')' : '') + '.\n' + res.text, { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now, DeliveryUID: res.uid });
     return { result: 'success', status: 'Saved' };
   } finally {
+    PI_LOCK_HELD = false;
     lock.releaseLock();
   }
 }

@@ -57,6 +57,12 @@
   .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: flex; align-items: center; justify-content: center; z-index: 10; }
   .lightbox img { max-width: 96%; max-height: 92%; }
   .empty { text-align: center; color: var(--mut); margin-top: 40px; }
+  .netbar { background: #fff3cd; color: #7a5600; padding: 6px 12px; font-size: 13px; text-align: center; }
+  .joinfo { font-size: 13px; color: var(--ink); margin: 4px 2px 0; min-height: 4px; }
+  .typing { color: var(--mut); }
+  .dots i { display: inline-block; width: 6px; height: 6px; margin: 0 1px; border-radius: 3px; background: var(--mut); animation: blink 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
 </style>
 </head>
 <body>
@@ -66,6 +72,8 @@
     <h1 id="title">Payment Inbox</h1>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
+
+  <div id="netBar" class="netbar hidden"></div>
 
   <!-- Login -->
   <div id="loginView" class="view">
@@ -95,6 +103,7 @@
   <div id="composer" class="composer hidden">
     <div class="files" id="fileStrip"></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
+    <div id="joInfo" class="joinfo"></div>
     <div class="line">
       <button class="attach" id="attachBtn" title="Add pictures">📎</button>
       <input id="noteInput" type="text" placeholder="Note (optional)" />
@@ -151,13 +160,15 @@ async function api(action, fields = {}) {
   if (session) body.append("token", session.token);
   for (const k in fields) body.append(k, fields[k]);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 60000);
+  const timer = setTimeout(() => ctl.abort(), 90000);
   try {
     const res = await fetch(INBOX_URL, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal });
     const data = await res.json();
+    netOk = true;
     if (data.result === "auth") { logout(true); }
     return data;
-  } finally { clearTimeout(timer); }
+  } catch (e) { netOk = false; throw e; }
+  finally { clearTimeout(timer); }
 }
 
 // ====================================================================
@@ -219,12 +230,67 @@ async function doLogin() {
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
   session = null; sessionStorage.removeItem("pi_session");
-  clearInterval(pollTimer);
-  currentChat = null; $("composer").dataset.new = "0";
+  currentChat = null; draft = null; chatData = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false;
   show("loginView"); $("title").textContent = "Payment Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
 function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000; saveSession(); } }
+
+// ====================================================================
+//  Customer name lookup (shown as soon as the JO# is typed)
+// ====================================================================
+let joInfo = {};                       // jo -> { found, customer, amount }
+try { joInfo = JSON.parse(sessionStorage.getItem("pi_jo") || "{}"); } catch (e) {}
+function josOf(text) { const seen = {}, out = []; String(text || "").split(/[^0-9]+/).forEach(t => { if (t && !seen[t]) { seen[t] = 1; out.push(t); } }); return out; }
+function customerFor(josText) {
+  const names = [];
+  josOf(josText).forEach(j => { const i = joInfo[j]; if (i && i.found && i.customer && names.indexOf(i.customer) < 0) names.push(i.customer); });
+  return names.join(" / ");
+}
+let joTimer = null;
+function onJoInput() {
+  clearTimeout(joTimer);
+  joTimer = setTimeout(refreshJoInfo, 500);
+  renderJoInfo();
+}
+function renderJoInfo() {
+  const box = $("joInfo"); const list = josOf($("joInput").value).slice(0, 5);
+  box.innerHTML = list.map(j => {
+    const i = joInfo[j];
+    if (!i) return `<div>${esc(j)} · looking up…</div>`;
+    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the folded laundry list</div>`;
+    return `<div><b>${esc(i.customer || "")}</b> · JO ${esc(j)}${i.amount ? " · ₱" + Number(i.amount).toFixed(2) : ""}</div>`;
+  }).join("");
+}
+async function refreshJoInfo() {
+  const need = josOf($("joInput").value).slice(0, 5).filter(j => !joInfo[j] || joInfo[j].retry);
+  if (!need.length || !session) return;
+  try {
+    const r = await api("inboxJoInfo", { jos: need.join(",") });
+    if (r.result === "success") {
+      r.items.forEach(i => { joInfo[i.jo] = i; });
+      try { sessionStorage.setItem("pi_jo", JSON.stringify(joInfo)); } catch (e) {}
+      renderJoInfo();
+    }
+  } catch (e) { /* offline: the lookup is only a convenience; the server looks the JO up again */ }
+}
+
+// ====================================================================
+//  Connection bar + cached copies (so the page still shows something offline)
+// ====================================================================
+let netOk = true;
+async function updateBanner() {
+  const pend = (await db.all()).length;
+  const bar = $("netBar");
+  if (!netOk || !navigator.onLine) {
+    bar.textContent = "No connection. " + (pend ? pend + " upload(s) are saved on this phone and will send by themselves." : "Trying again…");
+    bar.classList.remove("hidden");
+  } else if (pend) {
+    bar.textContent = pend + " upload(s) sending…"; bar.classList.remove("hidden");
+  } else bar.classList.add("hidden");
+}
+function cacheSet(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function cacheGet(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch (e) { return null; } }
 
 // ====================================================================
 //  Chat list
@@ -232,7 +298,7 @@ function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000
 async function loadChats() {
   const r = await api("inboxChats").catch(() => null);
   if (!r || r.result !== "success") return;
-  bump(); chatsCache = r.chats; renderChats();
+  bump(); chatsCache = r.chats; cacheSet("pi_chats", chatsCache); renderChats();
 }
 async function renderChats() {
   const pending = await db.all();
@@ -240,15 +306,16 @@ async function renderChats() {
   const items = chatsCache.slice();
   items.forEach(c => {
     const d = document.createElement("div"); d.className = "chat-item";
-    d.innerHTML = `<div class="row"><b>JO ${esc(c.jos.replace(/,/g, ", "))}</b><small>${esc(fmtTime(c.lastActivity))}</small></div>
-      <div class="row"><small>${esc(c.customer || "")}</small><span class="chip ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></div>
+    d.innerHTML = `<div class="row"><b>${esc(c.customer || ("JO " + c.jos.replace(/,/g, ", ")))}</b><small>${esc(fmtTime(c.lastActivity))}</small></div>
+      <div class="row"><small>${c.customer ? "JO " + esc(c.jos.replace(/,/g, ", ")) : ""}</small><span class="chip ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></div>
       <div class="last">${esc((c.lastText || "").replace(/\n/g, " "))}</div>`;
-    d.onclick = () => openChat(c.chatId, c.jos);
+    d.onclick = () => openChat(c.chatId, c.jos, c.customer);
     box.appendChild(d);
   });
   pending.filter(p => !p.chatId).forEach(p => {
     const d = document.createElement("div"); d.className = "chat-item";
-    d.innerHTML = `<div class="row"><b>JO ${esc(p.jos)}</b><span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span></div>`;
+    d.innerHTML = `<div class="row"><b>${esc(p.customer || ("JO " + p.jos))}</b><span class="chip Sending">${esc(sendingId === p.uploadId ? "Sending" : "Waiting for signal")}</span></div><div class="row"><small>JO ${esc(p.jos)}</small></div>`;
+    d.onclick = () => openDraft(p.jos, p.customer);
     box.prepend(d);
   });
   $("listEmpty").classList.toggle("hidden", items.length + pending.length > 0);
@@ -258,63 +325,92 @@ async function renderChats() {
 //  One chat
 // ====================================================================
 let chatData = null;
-async function openChat(chatId, jos) {
-  currentChat = chatId; $("composer").dataset.new = "0";
-  $("joInput").value = jos ? jos.replace(/,/g, " ") : ""; $("joInput").readOnly = true;
-  $("title").textContent = "JO " + (jos || "").replace(/,/g, ", ");
-  show("chatView"); $("msgs").innerHTML = '<div class="empty">Loading…</div>';
+let draft = null;              // { jos, customer } while a brand new chat has no id yet
+let sendingId = null;          // upload that is on its way right now
+function setTitle(jos, customer) {
+  $("title").textContent = (customer ? customer + " · " : "") + "JO " + String(jos || "").replace(/,/g, ", ");
+}
+function enterChatView(jos, customer) {
+  $("composer").dataset.new = "0"; $("joInput").value = String(jos || "").replace(/,/g, " "); $("joInput").readOnly = true; renderJoInfo();
+  setTitle(jos, customer); show("chatView");
+}
+async function openChat(chatId, jos, customer) {
+  currentChat = chatId; draft = null;
+  enterChatView(jos, customer);
+  const cached = cacheGet("pi_msgs_" + chatId);
+  chatData = cached || { chatId, jos, customer: customer || "", messages: [] };
+  await renderChat(true);
   await loadChat(true);
+}
+function openDraft(jos, customer) {
+  currentChat = null; draft = { jos, customer: customer || customerFor(jos) };
+  enterChatView(jos, draft.customer);
+  chatData = { chatId: "", jos, customer: draft.customer, messages: [] };
+  renderChat(true);
 }
 async function loadChat(scroll) {
   if (!currentChat) return;
-  const r = await api("inboxMessages", { chatId: currentChat }).catch(() => null);
-  if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
-  bump(); chatData = r; await renderChat(scroll);
+  const id = currentChat;
+  const r = await api("inboxMessages", { chatId: id }).catch(() => null);
+  if (id !== currentChat) return;
+  if (!r || r.result !== "success") { if (r && r.error && r.result === "error") toast(r.error); return; }
+  bump(); chatData = r; cacheSet("pi_msgs_" + id, r); await renderChat(scroll);
+}
+function pendingForView(all) {
+  return all.filter(p => (currentChat && p.chatId === currentChat) || (!currentChat && draft && !p.chatId && p.jos === draft.jos));
 }
 async function renderChat(scroll) {
-  const wrap = $("msgs"); const nearBottom = wrap.parentElement.scrollHeight - wrap.parentElement.scrollTop - wrap.parentElement.clientHeight < 120;
+  const wrap = $("msgs"); const sc = wrap.parentElement;
+  const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140;
   wrap.innerHTML = "";
-  if (chatData.customer) $("title").textContent = "JO " + chatData.jos.replace(/,/g, ", ") + " · " + chatData.customer;
+  const cust = chatData.customer || (draft && draft.customer) || "";
+  setTitle(chatData.jos, cust);
+  let reading = false;
   chatData.messages.forEach(m => {
     const d = document.createElement("div");
     d.className = "msg " + (m.kind === "system" ? "system" : "mine");
     let html = `<div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
     if (m.kind === "upload") {
-      html += `<div><b>JO ${esc(m.jos.replace(/,/g, ", "))}</b></div>`;
+      html += `<div><b>${esc(cust || "")}${cust ? " · " : ""}JO ${esc(m.jos.replace(/,/g, ", "))}</b></div>`;
       if (m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map(id => `<img data-pic="${esc(id)}" alt="">`).join("")}</div>`;
       if (m.note) html += `<div>${esc(m.note)}</div>`;
-      html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
+      html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span> ✓</div>`;
+      if (m.status === "Queued" || m.status === "Reading") reading = true;
     } else { html += esc(m.text); }
     d.innerHTML = html; wrap.appendChild(d);
   });
-  // local, not-yet-sent uploads
-  const pend = (await db.all()).filter(p => p.chatId === currentChat);
+  // messages that are still on this phone (shown at once, like a chat)
+  const pend = pendingForView(await db.all());
   pend.forEach(p => {
     const d = document.createElement("div"); d.className = "msg mine";
-    d.innerHTML = `<div class="meta">${esc(session.name)} · now</div><div><b>JO ${esc(p.jos)}</b></div>
-      <div class="thumbs">${p.files.map(f => `<img src="${f.url || ""}" alt="">`).join("")}</div>
-      <span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span>`;
+    const sending = sendingId === p.uploadId && navigator.onLine;
+    d.innerHTML = `<div class="meta">${esc(session ? session.name : "")} · now</div><div><b>${esc(p.customer || cust || "")}${(p.customer || cust) ? " · " : ""}JO ${esc(p.jos)}</b></div>
+      <div class="thumbs">${p.files.map(f => `<img src="${f.url || ""}" alt="">`).join("")}</div>${p.note ? `<div>${esc(p.note)}</div>` : ""}
+      <span class="chip Sending">${sending ? "Sending…" : "Waiting for signal, will keep trying"}</span>${p.lastError ? `<div class="meta">${esc(p.lastError)}</div>` : ""}`;
     wrap.appendChild(d);
   });
+  if (reading) {
+    const t = document.createElement("div"); t.className = "msg system typing"; t.innerHTML = `Reading the screenshot <span class="dots"><i></i><i></i><i></i></span>`; wrap.appendChild(t);
+  }
   // confirm buttons
   const area = $("actionArea"); area.innerHTML = "";
   chatData.messages.filter(m => m.kind === "upload" && m.status === "ReadyToConfirm").forEach(m => {
     const p = (m.payments || [])[0];
     const a = document.createElement("div"); a.className = "actions";
-    a.innerHTML = `<b>Confirm JO ${esc(m.jos.replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
+    a.innerHTML = `<b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(m.jos.replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
       <div class="btns"><button data-ok>Confirm</button><button class="ghost" data-no style="color:#c0392b;border-color:#c0392b">Not right</button></div>`;
     a.querySelector("[data-ok]").onclick = (ev) => confirmUpload(m.msgId, "confirm", ev.target);
     a.querySelector("[data-no]").onclick = (ev) => {
-      const note = prompt("What is not right? (optional)") ; if (note === null) return; confirmUpload(m.msgId, "reject", ev.target, note);
+      const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(m.msgId, "reject", ev.target, note);
     };
     area.appendChild(a);
   });
   lazyPictures();
-  if (scroll || nearBottom) wrap.parentElement.scrollTop = wrap.parentElement.scrollHeight;
+  if (scroll || nearBottom) sc.scrollTop = sc.scrollHeight;
 }
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
-  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection." }));
+  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
   if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent to Sir Will.");
   btn.disabled = false; loadChat(true); loadChats();
 }
@@ -322,11 +418,16 @@ async function lazyPictures() {
   const imgs = Array.from(document.querySelectorAll("img[data-pic]"));
   for (const img of imgs) {
     const id = img.dataset.pic;
-    if (picCache[id]) { img.src = picCache[id]; continue; }
+    if (picCache[id]) { img.src = picCache[id]; img.onclick = () => openLightbox(img.src); continue; }
+    if (picCache[id] === "") continue;
+    picCache[id] = undefined;
     api("inboxPicture", { fileId: id }).then(r => {
-      if (r && r.result === "success") { picCache[id] = r.mime === "application/pdf" ? "" : `data:${r.mime};base64,${r.data}`; img.src = picCache[id]; if (!picCache[id]) img.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" })); }
-    }).catch(() => {});
-    img.onclick = () => { if (img.src) openLightbox(img.src); };
+      if (r && r.result === "success") {
+        picCache[id] = r.mime === "application/pdf" ? "" : `data:${r.mime};base64,${r.data}`;
+        if (!picCache[id]) img.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" }));
+        else { img.src = picCache[id]; img.onclick = () => openLightbox(img.src); }
+      } else delete picCache[id];
+    }).catch(() => { delete picCache[id]; });
   }
 }
 function openLightbox(src) {
@@ -346,10 +447,10 @@ function fileToCompressed(file) {
     fr.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const max = 1600; let w = img.width, h = img.height;
+        const max = 1400; let w = img.width, h = img.height;       // smaller picture = faster on a weak connection
         if (w > max || h > max) { const k = max / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
         const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, 0, 0, w, h);
-        const url = c.toDataURL("image/jpeg", 0.8);
+        const url = c.toDataURL("image/jpeg", 0.75);
         resolve({ mime: "image/jpeg", b64: url.split(",")[1], url });
       };
       img.onerror = () => reject(new Error("Could not read that picture."));
@@ -378,65 +479,102 @@ async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
   if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
-  const rec = { uploadId: newId(), jos, note: $("noteInput").value.trim(), chatId: currentChat || "", files: composerFiles.slice(), createdAt: Date.now() };
+  const rec = { uploadId: newId(), jos: josOf(jos).join(" "), note: $("noteInput").value.trim(), chatId: currentChat || "",
+    customer: customerFor(jos), files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
   composerFiles = []; renderStrip(); $("noteInput").value = "";
-  if (!currentChat) { $("joInput").value = ""; $("composer").dataset.new = "0"; show("listView"); $("title").textContent = "Payment Inbox"; renderChats(); }
-  else renderChat(true);
-  flushOutbox();
+  // the chat opens right away and shows the message, the same way a chat app does
+  if (currentChat) renderChat(true);
+  else if (draft && draft.jos === rec.jos) renderChat(true);
+  else openDraft(rec.jos, rec.customer);
+  updateBanner();
+  flushOutbox(true);
 }
-async function flushOutbox() {
-  if (flushing || !session || !navigator.onLine) return;
+function backoff(tries) { return Math.min(30000, 1500 * Math.pow(2, Math.min(tries, 5))); }
+async function flushOutbox(force) {
+  if (flushing || !session) return;
   flushing = true;
+  let touched = false;
   try {
-    const items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
-    for (const rec of items) {
+    let items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
+    while (items.length) {
+      const rec = items.shift();
+      if (!force && rec.nextTry && rec.nextTry > Date.now()) break;          // not time to retry yet: keep order
       const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length };
       rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
+      sendingId = rec.uploadId; touched = true;
+      if (currentChat || draft) renderChat(false);
       let r;
-      try { r = await api("inboxUpload", fields); } catch (e) { break; }          // no signal: keep it, try again later
-      if (r.result === "auth") break;
-      if (r.result === "success") { await db.del(rec.uploadId); bump(); }
-      else if (r.result === "redirect") {
-        await db.del(rec.uploadId);
-        toast(r.message, 7000);
-        composerFiles = rec.files.slice(); renderStrip();
-        $("noteInput").value = rec.note; await loadChats();
-        const c = chatsCache.find(x => x.chatId === r.chatId); openChat(r.chatId, c ? c.jos : rec.jos); renderStrip();
+      try { r = await api("inboxUpload", fields); }
+      catch (e) {                                                              // no signal / weak signal: keep it and keep trying
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "";
+        await db.put(rec); sendingId = null; break;
+      }
+      sendingId = null;
+      if (r.result === "auth") break;                                          // logged out: the upload stays saved and goes after the next login
+      if (r.result === "success") {
+        await db.del(rec.uploadId); bump();
+        if (r.moved) toast("JO " + rec.jos + " already has a chat, so your upload was added there.", 7000);
+        // later uploads for the same new chat now know the chat id
+        items.forEach(o => { if (!o.chatId && o.jos === rec.jos) { o.chatId = r.chatId; db.put(o); } });
+        if (draft && !currentChat && draft.jos === rec.jos) { currentChat = r.chatId; draft = null; }
+        api("inboxKick").catch(() => {});                                       // start reading right now
+        if (currentChat === r.chatId) loadChat(true);
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
-      } else { await db.del(rec.uploadId); toast(r.error || "Upload failed. Please try again.", 7000); }
+        if (draft && draft.jos === rec.jos) { draft = null; currentChat = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false; $("title").textContent = "Payment Inbox · " + session.name; show("listView"); }
+      } else if (r.result === "error" && /Type the JO|at least one screenshot/i.test(r.error || "")) {
+        await db.del(rec.uploadId); toast(r.error, 7000);
+      } else {                                                                 // any other server hiccup: never throw the upload away
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "Server busy, trying again…";
+        await db.put(rec); break;
+      }
     }
-  } finally { flushing = false; }
-  if (currentChat) loadChat(true); loadChats();
+  } finally { flushing = false; sendingId = null; }
+  if (touched) { if (currentChat) loadChat(true); else if (draft) renderChat(false); else loadChats(); }
+  updateBanner();
 }
 
 // ====================================================================
 //  App start / polling / events
 // ====================================================================
+let pollOn = false;
+async function pollLoop() {
+  if (!pollOn) return;
+  let delay = 10000;
+  try {
+    if (session) {
+      if (session.expiresAt < Date.now()) { logout(true); return; }
+      const pend = (await db.all()).length;
+      const active = pend > 0 || draft || (chatData && currentChat && chatData.messages.some(m => m.kind === "upload" && !FINAL.has(m.status)));
+      delay = document.hidden ? 30000 : (active ? 2500 : 10000);
+      if (!document.hidden) {
+        if (currentChat) await loadChat(false); else if (!draft) await loadChats();
+      }
+      if (!netOk) delay = Math.max(delay, 5000);
+    }
+  } catch (e) {}
+  updateBanner();
+  setTimeout(pollLoop, delay);
+}
 function startApp() {
-  $("composer").dataset.new = "0"; currentChat = null; show("listView"); $("title").textContent = "Payment Inbox · " + session.name;
-  loadChats(); flushOutbox();
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (!session) return;
-    if (session.expiresAt < Date.now()) { logout(true); return; }
-    if (document.hidden) return;
-    if (currentChat) { if (!chatData || chatData.messages.some(m => m.kind === "upload" && !FINAL.has(m.status))) loadChat(false); }
-    else loadChats();
-  }, 8000);
+  $("composer").dataset.new = "0"; currentChat = null; draft = null; show("listView"); $("title").textContent = "Payment Inbox · " + session.name;
+  chatsCache = cacheGet("pi_chats") || []; renderChats();
+  loadChats(); flushOutbox(true);
+  if (!pollOn) { pollOn = true; setTimeout(pollLoop, 2500); }
 }
 $("loginBtn").onclick = doLogin;
 $("pinInput").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
 $("logoutBtn").onclick = () => logout(false);
 $("newBtn").onclick = () => {
-  currentChat = null; $("joInput").value = ""; $("joInput").readOnly = false; $("composer").dataset.new = "1";
+  currentChat = null; draft = null; $("joInput").value = ""; $("joInput").readOnly = false; $("composer").dataset.new = "1"; renderJoInfo();
   $("title").textContent = "New upload"; show("listView"); $("joInput").focus();
 };
 $("backBtn").onclick = () => {
-  currentChat = null; chatData = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false;
-  $("title").textContent = "Payment Inbox · " + session.name; show("listView"); loadChats();
+  currentChat = null; chatData = null; draft = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false; $("joInput").value = ""; renderJoInfo();
+  $("title").textContent = "Payment Inbox · " + session.name; show("listView"); renderChats(); loadChats();
 };
+$("joInput").addEventListener("input", onJoInput);
 $("attachBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 $("sendBtn").onclick = send;
@@ -444,8 +582,10 @@ window.addEventListener("paste", (e) => { const fs = Array.from(e.clipboardData 
 ["dragover", "dragenter"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); if (!$("composer").classList.contains("hidden")) document.body.classList.add("drop"); }));
 ["dragleave", "drop"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); document.body.classList.remove("drop"); }));
 window.addEventListener("drop", (e) => { if (e.dataTransfer && e.dataTransfer.files.length && !$("composer").classList.contains("hidden")) addFiles(e.dataTransfer.files); });
-window.addEventListener("online", flushOutbox);
-setInterval(flushOutbox, 6000);
+window.addEventListener("online", () => { netOk = true; flushOutbox(true); });
+window.addEventListener("offline", () => { netOk = false; updateBanner(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) flushOutbox(true); });
+setInterval(() => flushOutbox(false), 2000);          // keeps trying by itself until every upload has gone through
 
 loadSession();
 if (session) startApp(); else show("loginView");
