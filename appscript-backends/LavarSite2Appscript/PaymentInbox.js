@@ -627,7 +627,7 @@ function piFlagText_(flags, type) {
 }
 
 /** Writes one payment for one JO. Fills the JO's existing delivery row when it has no payment yet; otherwise adds a "Payment Upload" row. */
-function piWritePayment_(jo, customer, pay, flags, who, pictureUrl, comment) {
+function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extraComment) {
   var d = piDeliverySheet_();
   var sh = d.sheet, norm = d.norm;
   var col = function (name) { return norm.indexOf(name); };
@@ -654,16 +654,34 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrl, comment) {
         cell.setValue(values[k]);
       }
     }
+    // the payment pictures go into the first free Picture columns of that row
+    var mediaCols = ['media', 'media2', 'media3'].map(col).filter(function (i) { return i > -1; });
+    var queue = pictureUrls.slice();
+    mediaCols.forEach(function (i) {
+      if (!queue.length) return;
+      var c = sh.getRange(row, i + 1);
+      if (String(c.getValue() || '').trim() === '') c.setValue(queue.shift());
+    });
+    // the staff note is added to the row's Comments
+    var cmIdx = col('comments');
+    var addText = ['Payment upload by ' + who + ' (Payment Inbox)', note ? 'Note: ' + note : '', extraComment || ''].filter(String).join('. ');
+    if (cmIdx > -1) {
+      var cc = sh.getRange(row, cmIdx + 1);
+      var oldC = String(cc.getValue() || '').trim();
+      cc.setValue(oldC ? oldC + ' | ' + addText : addText);
+    }
     var uidIdx = col('uniqueid');
     uid = uidIdx > -1 ? sh.getRange(row, uidIdx + 1).getValue() : '';
-    return { uid: String(uid), mode: 'updated row ' + row };
+    return { uid: String(uid), mode: 'updated row ' + row + (queue.length ? ' (' + queue.length + ' picture(s) did not fit, see PaymentInbox tab)' : '') };
   }
 
   // new row
   uid = 'UID-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.floor(Math.random() * 10000);
   var base = {
     timestamp: new Date(), uniqueid: uid, jor: jo, customername: customer, servicetype: 'Payment Upload',
-    deliverystaff: who, comments: comment || ('Payment upload by ' + who + ' (Payment Inbox)'), media: pictureUrl || ''
+    deliverystaff: who,
+    comments: ['Payment upload by ' + who + ' (Payment Inbox)', note ? 'Note: ' + note : '', extraComment || ''].filter(String).join('. '),
+    media: pictureUrls[0] || '', media2: pictureUrls[1] || '', media3: pictureUrls[2] || ''
   };
   for (var key in values) base[key] = values[key];
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
@@ -709,14 +727,14 @@ function piSave_(sh, m, who, viaReview) {
     }
   }
   var fileIds = String(m.PictureIDs).split(',').filter(String);
-  var pictureUrl = fileIds.length ? 'https://drive.google.com/file/d/' + fileIds[0] + '/view' : '';
+  var pictureUrls = fileIds.map(function (id) { return 'https://drive.google.com/file/d/' + id + '/view'; });
   var uids = [], lines = [], problems = [];
   var primary = jos[0];
   var customer = String(m.Customer || '');
 
   payments.forEach(function (pay, idx) {
-    var r = piWritePayment_(primary, customer, pay, flags, who, pictureUrl,
-      'Payment upload by ' + who + ' (Payment Inbox)' + (viaReview ? ', approved by review' : ''));
+    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : pictureUrls.slice(0, 1),
+      String(m.Note || ''), viaReview ? 'approved by review' : '');
     uids.push(r.uid);
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
   });
