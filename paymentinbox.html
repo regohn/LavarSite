@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>Payment Inbox - LAVAR LAUNDRY</title>
+<style>
+  :root { --green:#2e8b57; --green-d:#256f45; --bg:#e9edf1; --mine:#d9f2df; --them:#fff; --warn:#b26a00; --bad:#c0392b; --ink:#1d2733; --mut:#6b7785; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--bg); color: var(--ink); font-size: 15px; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; padding: 10px 14px; background: var(--green); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: transparent; color: var(--green); border: 1px solid var(--green); }
+  button.bad { background: var(--bad); }
+  input[type=text], input[type=password], textarea { font: inherit; width: 100%; padding: 10px 12px; border: 1px solid #c5ccd4; border-radius: 8px; background: #fff; }
+  .app { max-width: 720px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; background: #f6f8fa; box-shadow: 0 0 12px rgba(0,0,0,.12); }
+  .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--green); color: #fff; }
+  .top h1 { margin: 0; font-size: 17px; flex: 1; }
+  .top button { background: rgba(255,255,255,.18); padding: 7px 10px; font-size: 13px; }
+  .view { flex: 1; overflow-y: auto; padding: 10px; position: relative; }
+  .hidden { display: none !important; }
+  .login { max-width: 320px; margin: 12vh auto 0; background: #fff; padding: 22px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.1); text-align: center; }
+  .login h2 { margin-top: 0; }
+  .login input { text-align: center; font-size: 22px; letter-spacing: 6px; margin: 10px 0; }
+  .err { color: var(--bad); font-size: 13px; min-height: 18px; }
+  .chat-item { background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08); cursor: pointer; }
+  .chat-item .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .chat-item b { font-size: 16px; }
+  .chat-item small { color: var(--mut); }
+  .chat-item .last { color: var(--mut); font-size: 13px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chip { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; background: #e3e7ec; color: #35414d; white-space: nowrap; }
+  .chip.Saved { background: #cdeed6; color: #1d6a37; }
+  .chip.ReadyToConfirm { background: #fff1c2; color: #7a5600; }
+  .chip.NeedsReview, .chip.Failed, .chip.Rejected, .chip.Blocked { background: #f9d6d2; color: #8e2a1f; }
+  .chip.Queued, .chip.Reading, .chip.Sending { background: #d9e8fb; color: #1d4f91; }
+  .fab { position: sticky; bottom: 4px; float: right; border-radius: 28px; padding: 12px 18px; box-shadow: 0 3px 8px rgba(0,0,0,.25); }
+  .msgs { display: flex; flex-direction: column; gap: 8px; padding-bottom: 6px; }
+  .msg { max-width: 86%; padding: 8px 10px; border-radius: 12px; background: var(--them); box-shadow: 0 1px 2px rgba(0,0,0,.1); white-space: pre-wrap; word-wrap: break-word; }
+  .msg.mine { align-self: flex-end; background: var(--mine); }
+  .msg.system { align-self: flex-start; }
+  .msg .meta { font-size: 11px; color: var(--mut); margin-bottom: 3px; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+  .thumbs img, .thumbs .pdf { width: 92px; height: 92px; object-fit: cover; border-radius: 8px; background: #dfe4ea; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--mut); cursor: zoom-in; }
+  .actions { background: #fff8e1; border: 1px solid #f1d98a; border-radius: 10px; padding: 10px; margin: 8px 0; }
+  .actions .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .composer { background: #fff; border-top: 1px solid #d5dbe1; padding: 8px 10px; }
+  .composer .files { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  .composer .files .f { position: relative; }
+  .composer .files img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; }
+  .composer .files .x { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; padding: 0; border-radius: 10px; background: #444; font-size: 12px; line-height: 20px; }
+  .composer .line { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+  .composer .line input { flex: 1; }
+  .composer .attach { background: #eef1f4; color: var(--ink); padding: 10px 12px; }
+  .drop { outline: 3px dashed var(--green); outline-offset: -6px; }
+  .toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: #263238; color: #fff; padding: 10px 14px; border-radius: 10px; max-width: 88%; z-index: 9; font-size: 14px; }
+  .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.88); display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .lightbox img { max-width: 96%; max-height: 92%; }
+  .empty { text-align: center; color: var(--mut); margin-top: 40px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <button id="backBtn" class="hidden">&larr;</button>
+    <h1 id="title">Payment Inbox</h1>
+    <button id="logoutBtn" class="hidden">Log out</button>
+  </div>
+
+  <!-- Login -->
+  <div id="loginView" class="view">
+    <div class="login">
+      <h2>Payment Inbox</h2>
+      <div>Enter your PIN</div>
+      <input id="pinInput" type="password" inputmode="numeric" autocomplete="off" maxlength="12" />
+      <div class="err" id="loginErr"></div>
+      <button id="loginBtn" style="width:100%">Log in</button>
+    </div>
+  </div>
+
+  <!-- Chat list -->
+  <div id="listView" class="view hidden">
+    <div id="chatList"></div>
+    <div id="listEmpty" class="empty hidden">No uploads yet.<br>Tap "New upload" to start.</div>
+    <button class="fab" id="newBtn">+ New upload</button>
+  </div>
+
+  <!-- One chat -->
+  <div id="chatView" class="view hidden">
+    <div class="msgs" id="msgs"></div>
+    <div id="actionArea"></div>
+  </div>
+
+  <!-- Composer (shared by "new upload" and inside a chat) -->
+  <div id="composer" class="composer hidden">
+    <div class="files" id="fileStrip"></div>
+    <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
+    <div class="line">
+      <button class="attach" id="attachBtn" title="Add pictures">📎</button>
+      <input id="noteInput" type="text" placeholder="Note (optional)" />
+      <button id="sendBtn">Send</button>
+    </div>
+    <input id="fileInput" type="file" accept="image/*,application/pdf" multiple class="hidden" />
+  </div>
+</div>
+
+<script>
+// ====================================================================
+//  CONFIG
+// ====================================================================
+const INBOX_URL = "https://script.google.com/macros/s/AKfycbz0JBUrLNAj5kExsCSnOcRGuuHTrMhJfjdCNsTUuOOnSRbUCq1F63dZ95u-S8eXyO-b/exec";
+const STATUS_LABEL = {
+  Sending: "Sending", Waiting: "Waiting for signal", Queued: "Received, waiting to be read", Reading: "Reading the screenshot",
+  ReadyToConfirm: "Please confirm", NeedsReview: "Needs Sir Will", Failed: "Could not read", Saved: "Saved", Rejected: "Rejected", NotConfirmed: "Not confirmed"
+};
+const FINAL = new Set(["Saved", "Rejected", "Failed"]);
+
+const $ = (id) => document.getElementById(id);
+let session = null;            // { token, name, expiresAt }
+let currentChat = null;        // chatId or null
+let composerFiles = [];        // [{ mime, b64, url }]
+let chatsCache = [];
+let pollTimer = null, flushTimer = null, flushing = false;
+const picCache = {};
+
+// ====================================================================
+//  Small helpers
+// ====================================================================
+function toast(msg, ms = 4500) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso); if (isNaN(d)) return "";
+  const opt = { timeZone: "Asia/Manila", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  return d.toLocaleString("en-PH", opt);
+}
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function newId() { return "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function deviceId() {
+  let d = localStorage.getItem("pi_device");
+  if (!d) { d = "D" + Math.random().toString(36).slice(2, 12); localStorage.setItem("pi_device", d); }
+  return d;
+}
+
+async function api(action, fields = {}) {
+  const body = new URLSearchParams();
+  body.append("action", action);
+  if (session) body.append("token", session.token);
+  for (const k in fields) body.append(k, fields[k]);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 60000);
+  try {
+    const res = await fetch(INBOX_URL, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal });
+    const data = await res.json();
+    if (data.result === "auth") { logout(true); }
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+// ====================================================================
+//  Offline outbox (IndexedDB)
+// ====================================================================
+const db = {
+  _db: null, _mem: [],
+  async open() {
+    if (this._db || !window.indexedDB) return;
+    this._db = await new Promise((resolve, reject) => {
+      const r = indexedDB.open("paymentinbox", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("outbox", { keyPath: "uploadId" });
+      r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
+    }).catch(() => null);
+  },
+  async all() {
+    await this.open();
+    if (!this._db) return this._mem.slice();
+    return new Promise(res => { const q = this._db.transaction("outbox").objectStore("outbox").getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); });
+  },
+  async put(rec) {
+    await this.open();
+    if (!this._db) { this._mem = this._mem.filter(r => r.uploadId !== rec.uploadId).concat(rec); return; }
+    return new Promise(res => { const tx = this._db.transaction("outbox", "readwrite"); tx.objectStore("outbox").put(rec); tx.oncomplete = res; tx.onerror = res; });
+  },
+  async del(id) {
+    await this.open();
+    if (!this._db) { this._mem = this._mem.filter(r => r.uploadId !== id); return; }
+    return new Promise(res => { const tx = this._db.transaction("outbox", "readwrite"); tx.objectStore("outbox").delete(id); tx.oncomplete = res; tx.onerror = res; });
+  }
+};
+
+// ====================================================================
+//  Login / session
+// ====================================================================
+function saveSession() { sessionStorage.setItem("pi_session", JSON.stringify(session)); }
+function loadSession() {
+  try { const s = JSON.parse(sessionStorage.getItem("pi_session") || "null"); if (s && s.expiresAt > Date.now()) session = s; } catch (e) {}
+}
+function show(view) {
+  ["loginView", "listView", "chatView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  $("composer").classList.toggle("hidden", !(view === "chatView" || (view === "listView" && $("composer").dataset.new === "1")));
+  $("backBtn").classList.toggle("hidden", view !== "chatView" && !(view === "listView" && $("composer").dataset.new === "1"));
+  $("logoutBtn").classList.toggle("hidden", view === "loginView");
+}
+async function doLogin() {
+  const pin = $("pinInput").value.trim();
+  if (!pin) return;
+  $("loginBtn").disabled = true; $("loginErr").textContent = "";
+  try {
+    const r = await api("inboxLogin", { pin, deviceId: deviceId() });
+    if (r.result === "success") {
+      session = { token: r.token, name: r.name, expiresAt: Date.now() + r.expiresInSeconds * 1000 };
+      saveSession(); $("pinInput").value = ""; startApp();
+    } else { $("loginErr").textContent = r.error || "Could not log in."; }
+  } catch (e) { $("loginErr").textContent = "No connection. Try again."; }
+  $("loginBtn").disabled = false;
+}
+function logout(expired) {
+  if (session && !expired) api("inboxLogout").catch(() => {});
+  session = null; sessionStorage.removeItem("pi_session");
+  clearInterval(pollTimer);
+  currentChat = null; $("composer").dataset.new = "0";
+  show("loginView"); $("title").textContent = "Payment Inbox";
+  if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
+}
+function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000; saveSession(); } }
+
+// ====================================================================
+//  Chat list
+// ====================================================================
+async function loadChats() {
+  const r = await api("inboxChats").catch(() => null);
+  if (!r || r.result !== "success") return;
+  bump(); chatsCache = r.chats; renderChats();
+}
+async function renderChats() {
+  const pending = await db.all();
+  const box = $("chatList"); box.innerHTML = "";
+  const items = chatsCache.slice();
+  items.forEach(c => {
+    const d = document.createElement("div"); d.className = "chat-item";
+    d.innerHTML = `<div class="row"><b>JO ${esc(c.jos.replace(/,/g, ", "))}</b><small>${esc(fmtTime(c.lastActivity))}</small></div>
+      <div class="row"><small>${esc(c.customer || "")}</small><span class="chip ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></div>
+      <div class="last">${esc((c.lastText || "").replace(/\n/g, " "))}</div>`;
+    d.onclick = () => openChat(c.chatId, c.jos);
+    box.appendChild(d);
+  });
+  pending.filter(p => !p.chatId).forEach(p => {
+    const d = document.createElement("div"); d.className = "chat-item";
+    d.innerHTML = `<div class="row"><b>JO ${esc(p.jos)}</b><span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span></div>`;
+    box.prepend(d);
+  });
+  $("listEmpty").classList.toggle("hidden", items.length + pending.length > 0);
+}
+
+// ====================================================================
+//  One chat
+// ====================================================================
+let chatData = null;
+async function openChat(chatId, jos) {
+  currentChat = chatId; $("composer").dataset.new = "0";
+  $("joInput").value = jos ? jos.replace(/,/g, " ") : ""; $("joInput").readOnly = true;
+  $("title").textContent = "JO " + (jos || "").replace(/,/g, ", ");
+  show("chatView"); $("msgs").innerHTML = '<div class="empty">Loading…</div>';
+  await loadChat(true);
+}
+async function loadChat(scroll) {
+  if (!currentChat) return;
+  const r = await api("inboxMessages", { chatId: currentChat }).catch(() => null);
+  if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
+  bump(); chatData = r; await renderChat(scroll);
+}
+async function renderChat(scroll) {
+  const wrap = $("msgs"); const nearBottom = wrap.parentElement.scrollHeight - wrap.parentElement.scrollTop - wrap.parentElement.clientHeight < 120;
+  wrap.innerHTML = "";
+  if (chatData.customer) $("title").textContent = "JO " + chatData.jos.replace(/,/g, ", ") + " · " + chatData.customer;
+  chatData.messages.forEach(m => {
+    const d = document.createElement("div");
+    d.className = "msg " + (m.kind === "system" ? "system" : "mine");
+    let html = `<div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
+    if (m.kind === "upload") {
+      html += `<div><b>JO ${esc(m.jos.replace(/,/g, ", "))}</b></div>`;
+      if (m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map(id => `<img data-pic="${esc(id)}" alt="">`).join("")}</div>`;
+      if (m.note) html += `<div>${esc(m.note)}</div>`;
+      html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
+    } else { html += esc(m.text); }
+    d.innerHTML = html; wrap.appendChild(d);
+  });
+  // local, not-yet-sent uploads
+  const pend = (await db.all()).filter(p => p.chatId === currentChat);
+  pend.forEach(p => {
+    const d = document.createElement("div"); d.className = "msg mine";
+    d.innerHTML = `<div class="meta">${esc(session.name)} · now</div><div><b>JO ${esc(p.jos)}</b></div>
+      <div class="thumbs">${p.files.map(f => `<img src="${f.url || ""}" alt="">`).join("")}</div>
+      <span class="chip Sending">${esc(navigator.onLine ? "Sending" : "Waiting for signal")}</span>`;
+    wrap.appendChild(d);
+  });
+  // confirm buttons
+  const area = $("actionArea"); area.innerHTML = "";
+  chatData.messages.filter(m => m.kind === "upload" && m.status === "ReadyToConfirm").forEach(m => {
+    const p = (m.payments || [])[0];
+    const a = document.createElement("div"); a.className = "actions";
+    a.innerHTML = `<b>Confirm JO ${esc(m.jos.replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
+      <div class="btns"><button data-ok>Confirm</button><button class="ghost" data-no style="color:#c0392b;border-color:#c0392b">Not right</button></div>`;
+    a.querySelector("[data-ok]").onclick = (ev) => confirmUpload(m.msgId, "confirm", ev.target);
+    a.querySelector("[data-no]").onclick = (ev) => {
+      const note = prompt("What is not right? (optional)") ; if (note === null) return; confirmUpload(m.msgId, "reject", ev.target, note);
+    };
+    area.appendChild(a);
+  });
+  lazyPictures();
+  if (scroll || nearBottom) wrap.parentElement.scrollTop = wrap.parentElement.scrollHeight;
+}
+async function confirmUpload(uploadId, decision, btn, note) {
+  btn.disabled = true;
+  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection." }));
+  if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent to Sir Will.");
+  btn.disabled = false; loadChat(true); loadChats();
+}
+async function lazyPictures() {
+  const imgs = Array.from(document.querySelectorAll("img[data-pic]"));
+  for (const img of imgs) {
+    const id = img.dataset.pic;
+    if (picCache[id]) { img.src = picCache[id]; continue; }
+    api("inboxPicture", { fileId: id }).then(r => {
+      if (r && r.result === "success") { picCache[id] = r.mime === "application/pdf" ? "" : `data:${r.mime};base64,${r.data}`; img.src = picCache[id]; if (!picCache[id]) img.replaceWith(Object.assign(document.createElement("div"), { className: "pdf", textContent: "PDF" })); }
+    }).catch(() => {});
+    img.onclick = () => { if (img.src) openLightbox(img.src); };
+  }
+}
+function openLightbox(src) {
+  const d = document.createElement("div"); d.className = "lightbox"; d.innerHTML = `<img src="${src}" alt="">`; d.onclick = () => d.remove(); document.body.appendChild(d);
+}
+
+// ====================================================================
+//  Composer / sending
+// ====================================================================
+function fileToCompressed(file) {
+  return new Promise((resolve, reject) => {
+    if (file.type === "application/pdf") {
+      if (file.size > 4 * 1024 * 1024) return reject(new Error("PDF is too big (max 4 MB)."));
+      const fr = new FileReader(); fr.onload = () => resolve({ mime: "application/pdf", b64: String(fr.result).split(",")[1], url: "" }); fr.onerror = reject; return fr.readAsDataURL(file);
+    }
+    const fr = new FileReader();
+    fr.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 1600; let w = img.width, h = img.height;
+        if (w > max || h > max) { const k = max / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k); }
+        const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, 0, 0, w, h);
+        const url = c.toDataURL("image/jpeg", 0.8);
+        resolve({ mime: "image/jpeg", b64: url.split(",")[1], url });
+      };
+      img.onerror = () => reject(new Error("Could not read that picture."));
+      img.src = fr.result;
+    };
+    fr.onerror = reject; fr.readAsDataURL(file);
+  });
+}
+async function addFiles(list) {
+  for (const f of Array.from(list)) {
+    if (!/^image\//.test(f.type) && f.type !== "application/pdf") continue;
+    try { composerFiles.push(await fileToCompressed(f)); } catch (e) { toast(e.message); }
+  }
+  renderStrip();
+}
+function renderStrip() {
+  const s = $("fileStrip"); s.innerHTML = "";
+  composerFiles.forEach((f, i) => {
+    const d = document.createElement("div"); d.className = "f";
+    d.innerHTML = (f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf" style="width:56px;height:56px">PDF</div>`) + `<button class="x" data-i="${i}">×</button>`;
+    d.querySelector(".x").onclick = () => { composerFiles.splice(i, 1); renderStrip(); };
+    s.appendChild(d);
+  });
+}
+async function send() {
+  const jos = $("joInput").value.trim();
+  if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
+  if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
+  const rec = { uploadId: newId(), jos, note: $("noteInput").value.trim(), chatId: currentChat || "", files: composerFiles.slice(), createdAt: Date.now() };
+  await db.put(rec);
+  composerFiles = []; renderStrip(); $("noteInput").value = "";
+  if (!currentChat) { $("joInput").value = ""; $("composer").dataset.new = "0"; show("listView"); $("title").textContent = "Payment Inbox"; renderChats(); }
+  else renderChat(true);
+  flushOutbox();
+}
+async function flushOutbox() {
+  if (flushing || !session || !navigator.onLine) return;
+  flushing = true;
+  try {
+    const items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
+    for (const rec of items) {
+      const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length };
+      rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
+      let r;
+      try { r = await api("inboxUpload", fields); } catch (e) { break; }          // no signal: keep it, try again later
+      if (r.result === "auth") break;
+      if (r.result === "success") { await db.del(rec.uploadId); bump(); }
+      else if (r.result === "redirect") {
+        await db.del(rec.uploadId);
+        toast(r.message, 7000);
+        composerFiles = rec.files.slice(); renderStrip();
+        $("noteInput").value = rec.note; await loadChats();
+        const c = chatsCache.find(x => x.chatId === r.chatId); openChat(r.chatId, c ? c.jos : rec.jos); renderStrip();
+      } else if (r.result === "blocked") {
+        await db.del(rec.uploadId); toast(r.message, 9000);
+      } else { await db.del(rec.uploadId); toast(r.error || "Upload failed. Please try again.", 7000); }
+    }
+  } finally { flushing = false; }
+  if (currentChat) loadChat(true); loadChats();
+}
+
+// ====================================================================
+//  App start / polling / events
+// ====================================================================
+function startApp() {
+  $("composer").dataset.new = "0"; currentChat = null; show("listView"); $("title").textContent = "Payment Inbox · " + session.name;
+  loadChats(); flushOutbox();
+  clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (!session) return;
+    if (session.expiresAt < Date.now()) { logout(true); return; }
+    if (document.hidden) return;
+    if (currentChat) { if (!chatData || chatData.messages.some(m => m.kind === "upload" && !FINAL.has(m.status))) loadChat(false); }
+    else loadChats();
+  }, 8000);
+}
+$("loginBtn").onclick = doLogin;
+$("pinInput").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("logoutBtn").onclick = () => logout(false);
+$("newBtn").onclick = () => {
+  currentChat = null; $("joInput").value = ""; $("joInput").readOnly = false; $("composer").dataset.new = "1";
+  $("title").textContent = "New upload"; show("listView"); $("joInput").focus();
+};
+$("backBtn").onclick = () => {
+  currentChat = null; chatData = null; $("composer").dataset.new = "0"; $("joInput").readOnly = false;
+  $("title").textContent = "Payment Inbox · " + session.name; show("listView"); loadChats();
+};
+$("attachBtn").onclick = () => $("fileInput").click();
+$("fileInput").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+$("sendBtn").onclick = send;
+window.addEventListener("paste", (e) => { const fs = Array.from(e.clipboardData ? e.clipboardData.files : []); if (fs.length && !$("composer").classList.contains("hidden")) addFiles(fs); });
+["dragover", "dragenter"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); if (!$("composer").classList.contains("hidden")) document.body.classList.add("drop"); }));
+["dragleave", "drop"].forEach(ev => window.addEventListener(ev, (e) => { e.preventDefault(); document.body.classList.remove("drop"); }));
+window.addEventListener("drop", (e) => { if (e.dataTransfer && e.dataTransfer.files.length && !$("composer").classList.contains("hidden")) addFiles(e.dataTransfer.files); });
+window.addEventListener("online", flushOutbox);
+setInterval(flushOutbox, 6000);
+
+loadSession();
+if (session) startApp(); else show("loginView");
+</script>
+</body>
+</html>
