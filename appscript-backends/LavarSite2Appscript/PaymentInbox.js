@@ -25,7 +25,8 @@ var PI_TAB_PINS = 'StaffPins';
 var PI_TAB_CHATS = 'PaymentChats';
 var PI_TAB_MSGS = 'PaymentInbox';
 var PI_PIN_HEADERS = ['Name', 'New PIN (type here)', 'PinHash', 'Active'];
-var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'LastActivity', 'Status', 'LastText'];
+var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'LastActivity', 'Status', 'LastText', 'DeletedAt', 'DeletedBy'];
+var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
   'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer'];
 
@@ -56,6 +57,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
     if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
     if (action === 'inboxUpload') return piJson_(piUpload_(p, sess));
+    if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
+    if (action === 'inboxDeleteChat') return piJson_(piDeleteChat_(p, sess));
     if (action === 'inboxChats') return piJson_(piChats_(p, sess));
     if (action === 'inboxMessages') return piJson_(piMessages_(p, sess));
     if (action === 'inboxConfirm') return piJson_(piConfirm_(p, sess));
@@ -101,6 +104,10 @@ function piSheet_(name, headers) {
     sh.setFrozenRows(1);
     if (name === PI_TAB_MSGS) sh.getRange('A:A').setNumberFormat('@');
     if (name === PI_TAB_PINS) sh.getRange('B:B').setNumberFormat('@');
+  } else if (sh.getLastColumn() < headers.length) {
+    // columns added by a newer version: write their headers once
+    sh.getRange(1, sh.getLastColumn() + 1, 1, headers.length - sh.getLastColumn())
+      .setValues([headers.slice(sh.getLastColumn())]).setFontWeight('bold');
   }
   return sh;
 }
@@ -245,6 +252,7 @@ function piNewId_(prefix) {
 
 function piFindChatForJos_(jos, chats) {
   for (var i = 0; i < chats.length; i++) {
+    if (String(chats[i].Status) === 'Deleted') continue;
     var cj = piParseJos_(chats[i].JOs);
     for (var j = 0; j < jos.length; j++) if (cj.indexOf(jos[j]) > -1) return chats[i];
   }
@@ -390,6 +398,64 @@ function piMessages_(p, sess) {
   return { result: 'success', chatId: chatId, jos: chat ? String(chat.JOs) : '', customer: chat ? chat.Customer : '', messages: out };
 }
 
+function piMs_(v) {
+  if (v instanceof Date) return v.getTime();
+  var d = new Date(String(v));
+  return isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+/** Everything the page shows, in one call: the staff member's chats (newest activity first) with all their messages. */
+function piFeed_(p, sess) {
+  var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) {
+    return String(c.StartedBy) === String(sess.name) && String(c.Status) !== 'Deleted';
+  });
+  var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows;
+  var byChat = {};
+  msgs.forEach(function (m) {
+    if (m.Status === 'Deleted') return;
+    var k = String(m.ChatID);
+    (byChat[k] = byChat[k] || []).push(piMsgOut_(m));
+  });
+  var now = new Date().getTime();
+  var out = chats.map(function (c) {
+    var list = byChat[String(c.ChatID)] || [];
+    list.sort(function (a, b) { return a.time < b.time ? -1 : (a.time > b.time ? 1 : 0); });
+    var saved = list.some(function (m) { return m.kind === 'upload' && m.status === 'Saved'; });
+    var until = piMs_(c.StartedAt) + PI_DELETE_MINUTES * 60000;
+    return { chatId: c.ChatID, jos: String(c.JOs), customer: c.Customer, startedBy: c.StartedBy, startedAt: piIso_(c.StartedAt),
+      lastActivity: piIso_(c.LastActivity), status: c.Status, messages: list,
+      canDelete: !saved && now < until, deleteUntil: until, hasSaved: saved };
+  });
+  out.sort(function (a, b) { return a.lastActivity < b.lastActivity ? 1 : -1; });
+  return { result: 'success', now: now, me: sess.name, deleteMinutes: PI_DELETE_MINUTES, chats: out.slice(0, 200) };
+}
+
+/** Delete a chat: only by the person who started it, within 30 minutes, and only while nothing in it has been saved to the Delivery tab. */
+function piDeleteChat_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  PI_LOCK_HELD = true;
+  try {
+    var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+    var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(p.chatId); })[0];
+    if (!c || String(c.StartedBy) !== String(sess.name) || String(c.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
+    if (new Date().getTime() > piMs_(c.StartedAt) + PI_DELETE_MINUTES * 60000) {
+      return { result: 'error', error: 'Delete is only available for ' + PI_DELETE_MINUTES + ' minutes after the chat is started.' };
+    }
+    var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var mine = msgs.rows.filter(function (m) { return String(m.ChatID) === String(c.ChatID); });
+    if (mine.some(function (m) { return m.Kind === 'upload' && m.Status === 'Saved'; })) {
+      return { result: 'error', error: 'This chat has a payment that is already saved to the Delivery tab, so it cannot be deleted. Ask Sir Will.' };
+    }
+    mine.forEach(function (m) { piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Deleted' }); });
+    piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Deleted', DeletedAt: piNowIso_(), DeletedBy: sess.name });
+    return { result: 'success' };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
+}
+
 /** Returns one picture as a data URL (only pictures that belong to an inbox row). */
 function piPicture_(p, sess) {
   var id = String(p.fileId || '');
@@ -397,7 +463,14 @@ function piPicture_(p, sess) {
   var mine = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.StartedBy) === String(sess.name); }).map(function (c) { return String(c.ChatID); });
   var ok = rows.some(function (m) { return mine.indexOf(String(m.ChatID)) > -1 && String(m.PictureIDs).split(',').indexOf(id) > -1; });
   if (!ok) return { result: 'error', error: 'Not found.' };
-  var blob = DriveApp.getFileById(id).getBlob();
+  var file = DriveApp.getFileById(id);
+  if (String(p.full) !== '1') {
+    try {
+      var th = file.getThumbnail();
+      if (th) return { result: 'success', mime: th.getContentType(), data: Utilities.base64Encode(th.getBytes()), thumb: true };
+    } catch (e) { /* no thumbnail yet: send the picture itself */ }
+  }
+  var blob = file.getBlob();
   return { result: 'success', mime: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
 }
 
@@ -477,6 +550,11 @@ function piHandleFailure_(sh, m, message) {
 
 /** Marks the upload row, adds the system reply, updates the chat row. */
 function piFinish_(sh, m, status, replyText, extraCells) {
+  var chatNow = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
+  if (chatNow && String(chatNow.Status) === 'Deleted' && status !== 'Saved') {
+    piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Deleted' });
+    return;
+  }
   var cells = { Status: status };
   for (var k in (extraCells || {})) cells[k] = extraCells[k];
   piUpdateCells_(sh, PI_MSG_HEADERS, m._row, cells);
