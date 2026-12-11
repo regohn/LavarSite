@@ -372,7 +372,7 @@ function groupOf(iso, mode) {
   return { key: "d" + ymd, sort: ymd, label: nice + (ymd === today ? " (Today)" : ymd === yest ? " (Yesterday)" : "") };
 }
 function collapsedSet() { try { return new Set(JSON.parse(localStorage.getItem("pi_collapsed") || "[]")); } catch (e) { return new Set(); } }
-function shutPosts() { try { return new Set(JSON.parse(localStorage.getItem("pi_shut") || "[]")); } catch (e) { return new Set(); } }
+const openPosts = new Set();      // posts the user expanded since the page was opened (everything starts collapsed)
 function saveCollapsed(s) { localStorage.setItem("pi_collapsed", JSON.stringify(Array.from(s).slice(-400))); }
 
 function chatStatus(c) {
@@ -468,7 +468,7 @@ async function renderFeed() {
     const needs = grp.items.filter(it => /ReadyToConfirm|NeedsReview|Failed/.test(chatStatus(it.c))).length;
     el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " to check" : ""}</span></div><div class="grp-body"></div>`;
     const body = el.querySelector(".grp-body");
-    grp.items.forEach(it => { const p = document.createElement("div"); const pk = it.c.chatId || ("d" + it.c.jos); p.className = "post" + (shutPosts().has(pk) ? " shut" : ""); p.innerHTML = postHtml(it.c, it.pend); p.querySelector(".post-h").onclick = () => { const s2 = shutPosts(); if (s2.has(pk)) s2.delete(pk); else s2.add(pk); localStorage.setItem("pi_shut", JSON.stringify(Array.from(s2).slice(-400))); p.classList.toggle("shut"); }; body.appendChild(p); });
+    grp.items.forEach(it => { const p = document.createElement("div"); const pk = it.c.chatId || ("d" + it.c.jos); p.className = "post" + (openPosts.has(pk) ? "" : " shut"); p.innerHTML = postHtml(it.c, it.pend); p.querySelector(".post-h").onclick = () => { if (openPosts.has(pk)) openPosts.delete(pk); else openPosts.add(pk); p.classList.toggle("shut"); }; body.appendChild(p); });
     el.querySelector(".grp-h").onclick = () => { const s = collapsedSet(); if (s.has(k)) s.delete(k); else s.add(k); saveCollapsed(s); el.classList.toggle("closed"); };
     box.appendChild(el);
   });
