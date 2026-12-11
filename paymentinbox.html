@@ -94,6 +94,13 @@
   .post-f .note { color: var(--mut); font-size: 12px; flex: 1; min-width: 160px; }
   .post-f button { padding: 6px 10px; font-size: 13px; }
   .post-f button.del { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+  .banner { background: #c0392b; color: #fff; text-align: center; font-weight: 700; padding: 8px 10px; letter-spacing: .3px; }
+  .post-h { cursor: pointer; }
+  .post .tg { color: var(--mut); width: 14px; transition: transform .15s; }
+  .post.shut .tg { transform: rotate(-90deg); }
+  .post.shut .post-b, .post.shut .post-f { display: none; }
+  .post .peek { display: none; padding: 0 12px 10px 60px; color: var(--mut); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .post.shut .peek { display: block; }
   .hint { font-size: 12px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
@@ -103,6 +110,8 @@
     <h1 id="title">Payment Inbox</h1>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
+
+  <div class="banner">UNDER CONSTRUCTION - DO NOT USE</div>
 
   <div id="netBar" class="netbar hidden"></div>
 
@@ -356,6 +365,7 @@ function groupOf(iso, mode) {
   return { key: "d" + ymd, sort: ymd, label: (ymd === today ? "Today · " : ymd === yest ? "Yesterday · " : "") + nice };
 }
 function collapsedSet() { try { return new Set(JSON.parse(localStorage.getItem("pi_collapsed") || "[]")); } catch (e) { return new Set(); } }
+function shutPosts() { try { return new Set(JSON.parse(localStorage.getItem("pi_shut") || "[]")); } catch (e) { return new Set(); } }
 function saveCollapsed(s) { localStorage.setItem("pi_collapsed", JSON.stringify(Array.from(s).slice(-400))); }
 
 function chatStatus(c) {
@@ -380,7 +390,7 @@ function postHtml(c, pend) {
   const initial = (cust || "J").trim().charAt(0).toUpperCase();
   let html = `<div class="post-h"><div class="avatar">${esc(initial)}</div><div class="who"><b>${esc(cust || ("JO " + String(c.jos).replace(/,/g, ", ")))}</b>
     <small>${cust ? "JO " + esc(String(c.jos).replace(/,/g, ", ")) + " · " : ""}${esc(fmtTime(c.startedAt || c.lastActivity))}</small></div>
-    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span></div><div class="post-b">`;
+    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc(((c.messages.filter(m => m.kind === "system").pop() || {}).text || "").replace(/\n/g, " "))}</div><div class="post-b">`;
   let reading = false;
   c.messages.forEach(m => {
     if (m.kind === "upload") {
@@ -449,7 +459,7 @@ async function renderFeed() {
     const needs = grp.items.filter(it => /ReadyToConfirm|NeedsReview|Failed/.test(chatStatus(it.c))).length;
     el.innerHTML = `<div class="grp-h"><span class="arrow">▾</span><span>${esc(grp.g.label)}</span><span class="cnt">${grp.items.length} chat${grp.items.length === 1 ? "" : "s"}${needs ? " · " + needs + " need attention" : ""}</span></div><div class="grp-body"></div>`;
     const body = el.querySelector(".grp-body");
-    grp.items.forEach(it => { const p = document.createElement("div"); p.className = "post"; p.innerHTML = postHtml(it.c, it.pend); body.appendChild(p); });
+    grp.items.forEach(it => { const p = document.createElement("div"); const pk = it.c.chatId || ("d" + it.c.jos); p.className = "post" + (shutPosts().has(pk) ? " shut" : ""); p.innerHTML = postHtml(it.c, it.pend); p.querySelector(".post-h").onclick = () => { const s2 = shutPosts(); if (s2.has(pk)) s2.delete(pk); else s2.add(pk); localStorage.setItem("pi_shut", JSON.stringify(Array.from(s2).slice(-400))); p.classList.toggle("shut"); }; body.appendChild(p); });
     el.querySelector(".grp-h").onclick = () => { const s = collapsedSet(); if (s.has(k)) s.delete(k); else s.add(k); saveCollapsed(s); el.classList.toggle("closed"); };
     box.appendChild(el);
   });
