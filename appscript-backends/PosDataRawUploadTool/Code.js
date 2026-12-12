@@ -154,17 +154,6 @@ function reportBadUpload(info, csvData) {
   const text = csvData == null ? "" : String(csvData);
   const hasFile = text.length > 0 && text.length <= REJECTED_MAX_CHARS;
 
-  try {
-    appendUploadHistory({
-      timestamp: now,
-      dateRange: "",
-      rowsLoaded: 0,
-      fileName: fileName,
-      status: "Failed",
-      notes: "Incorrect extract - blocked by page check: " + reason + " (start on or before " + required + "). File kept for review."
-    });
-  } catch (e) { /* ignore */ }
-
   // 1) Save a copy in Drive.
   let saved = false, driveUrl = "", driveError = "";
   if (hasFile) {
@@ -186,6 +175,18 @@ function reportBadUpload(info, csvData) {
     }
   }
 
+  try {
+    appendUploadHistory({
+      timestamp: now,
+      dateRange: "",
+      rowsLoaded: 0,
+      fileName: fileName,
+      status: "Failed",
+      link: driveUrl,
+      notes: "Incorrect extract - blocked by page check: " + reason + " (start on or before " + required + "). File kept for review."
+    });
+  } catch (e) { /* ignore */ }
+
   // 2) Email with the file attached.
   try {
     const body =
@@ -198,6 +199,8 @@ function reportBadUpload(info, csvData) {
       "Date range the file covers: " + covers + "\n" +
       "Rows in file: " + rows + "   (rows with a readable date: " + (Number(i.validDates) || 0) + ")\n" +
       "First date values in file: " + list(i.firstDates) + "\n" +
+      "Date column used: " + (Number(i.col) + 1) + "\n" +
+      "First lines of the file (raw):\n" + (Array.isArray(i.head) ? i.head.slice(0, 4).map(x => "  " + clip(x, 300)).join("\n") : "(n/a)") + "\n" +
       "Last date values in file: " + list(i.lastDates) + "\n\n" +
       (saved ? "Copy saved in Drive: " + driveUrl + "\n"
              : (hasFile ? "Drive copy could not be saved (" + driveError + ").\n"
@@ -236,7 +239,7 @@ function getUploadHistory() {
   if (lastRow < 2) return [];
 
   const values = sheet
-    .getRange(2, 1, lastRow - 1, 6)
+    .getRange(2, 1, lastRow - 1, 7)
     .getValues()
     .filter(row => row.some(value => value !== ""))
     .reverse()
@@ -250,7 +253,8 @@ function getUploadHistory() {
     rowsLoaded: row[2] || 0,
     fileName: String(row[3] || ""),
     status: String(row[4] || ""),
-    notes: String(row[5] || "")
+    notes: String(row[5] || ""),
+    link: /^https:\/\/(drive|docs)\.google\.com\//.test(String(row[6] || "")) ? String(row[6]) : ""
   }));
 }
 
@@ -259,19 +263,20 @@ function getUploadHistory() {
  */
 function createUploadHistorySheet(ss) {
   const sheet = ss.insertSheet(HISTORY_SHEET_NAME);
-  sheet.getRange("A1:F1").setValues([[
+  sheet.getRange("A1:G1").setValues([[
     "Timestamp",
     "Date Range",
     "Rows Loaded",
     "File Name",
     "Status",
-    "Error / Notes"
+    "Error / Notes",
+    "File Link"
   ]]);
-  sheet.getRange("A1:F1")
+  sheet.getRange("A1:G1")
     .setFontWeight("bold")
     .setBackground("#f1f3f4");
   sheet.setFrozenRows(1);
-  sheet.autoResizeColumns(1, 6);
+  sheet.autoResizeColumns(1, 7);
   return sheet;
 }
 
@@ -289,8 +294,10 @@ function appendUploadHistory(entry) {
     entry.rowsLoaded,
     entry.fileName,
     entry.status,
-    entry.notes
+    entry.notes,
+    entry.link || ""
   ]);
+  if (!sheet.getRange("G1").getValue()) sheet.getRange("G1").setValue("File Link").setFontWeight("bold");
 
   const lastRow = sheet.getLastRow();
   sheet.getRange(lastRow, 1).setNumberFormat("yyyy-MM-dd HH:mm:ss");
