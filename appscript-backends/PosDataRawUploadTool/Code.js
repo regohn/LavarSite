@@ -161,7 +161,7 @@ function reportBadUpload(info, csvData) {
       rowsLoaded: 0,
       fileName: fileName,
       status: "Failed",
-      notes: "Incorrect extract - blocked by page check: " + reason + " Required " + required + ". File kept for review."
+      notes: "Incorrect extract - blocked by page check: " + reason + " (start on or before " + required + "). File kept for review."
     });
   } catch (e) { /* ignore */ }
 
@@ -194,7 +194,7 @@ function reportBadUpload(info, csvData) {
       "File: " + fileName + "\n" +
       "Time: " + when + "\n" +
       "Problem: " + reason + "\n" +
-      "Missing required date: " + required + " (1st day of last month)\n" +
+      "Required: the extract must start on or before the 3rd of last month (" + required + ")\n" +
       "Date range the file covers: " + covers + "\n" +
       "Rows in file: " + rows + "   (rows with a readable date: " + (Number(i.validDates) || 0) + ")\n" +
       "First date values in file: " + list(i.firstDates) + "\n" +
