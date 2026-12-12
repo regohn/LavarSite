@@ -80,11 +80,11 @@
         text-align: center;
         padding: 24px;
         overflow: auto;
-        animation: posFlash 0.7s infinite alternate;
+        animation: posFlash 0.25s infinite alternate;
       }
       @keyframes posFlash {
-        from { background: #d90000; }
-        to { background: #7a0000; }
+        from { background: #ff1a1a; }
+        to { background: #800000; }
       }
       #posAlertBox h1 {
         font-size: clamp(32px, 7vw, 90px);
@@ -296,10 +296,20 @@
         } catch (e) { /* no audio available */ }
       }
 
+      // Android/iOS fallback: if the browser still holds the sound back, any tap on the alert releases it.
+      document.addEventListener("DOMContentLoaded", function () {
+        ["pointerdown", "touchend", "click"].forEach(function (ev) {
+          document.getElementById("posAlert").addEventListener(ev, function () {
+            if (sirenCtx && sirenCtx.state === "suspended") sirenCtx.resume();
+          }, { passive: true });
+        });
+      });
+
       function startSiren() {
         try {
           primeSiren();
           if (!sirenCtx || sirenNodes) return;
+          if (sirenCtx.state === "suspended") sirenCtx.resume();
           const ctx = sirenCtx;
           const master = ctx.createGain();
           master.gain.value = 1.0;
@@ -307,9 +317,9 @@
           master.connect(comp);
           comp.connect(ctx.destination);
 
-          // Two harsh waves sweeping 600-1400 Hz about 1.5 times a second.
+          // Two harsh waves sweeping 600-1400 Hz 2 times a second.
           const lfo = ctx.createOscillator();
-          lfo.frequency.value = 1.5;
+          lfo.frequency.value = 2; // 2 sweeps per second, same rate as the flashing (2 per second)
           const lfoDepth = ctx.createGain();
           lfoDepth.gain.value = 400;
           lfo.connect(lfoDepth);
