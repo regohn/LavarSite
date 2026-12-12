@@ -188,8 +188,10 @@
     <script>
       // ---- POS file check (runs in the browser, before anything is sent) ----
       // The sheet's column B is built from the CSV's first column (DATE CREATED).
-      // Every upload replaces the whole POS tab, so the file must always contain
-      // entries on the 1st day of the PREVIOUS month (Asia/Manila "today").
+      // Every upload replaces the whole POS tab, so the extract must start early enough:
+      // its earliest date must be on or before the 3rd of the PREVIOUS month
+      // (Asia/Manila "today"). The 3rd, not the 1st, so a closed/holiday 1st or a
+      // weekend start (extract starting on the 2nd or 3rd) still passes.
       function manilaToday() {
         const parts = new Intl.DateTimeFormat("en-CA", {
           timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit"
@@ -201,7 +203,7 @@
       function requiredFirstDay(today) {
         let y = today.y, m = today.m - 1;
         if (m < 1) { m = 12; y -= 1; }
-        return { y: y, m: m, d: 1 };
+        return { y: y, m: m, d: 3 };
       }
 
       function pad2(n) { return String(n).padStart(2, "0"); }
@@ -247,7 +249,7 @@
 
       // Returns { ok, required, min, max, validDates, rows, reason }
       function checkPosCsv(text, today) {
-        const need = ymd(requiredFirstDay(today || manilaToday()));
+        const need = ymd(requiredFirstDay(today || manilaToday())); // latest allowed start date
         const result = { firstDates: [], lastDates: [], ok: false, required: need, min: "", max: "", validDates: 0, rows: 0, reason: "" };
         let rows;
         try { rows = parseCsvRows(text); } catch (e) { rows = []; }
@@ -271,7 +273,7 @@
           result.validDates++;
           if (min === null || key < min) min = key;
           if (max === null || key > max) max = key;
-          if (key === need) found = true;
+          if (key <= need) found = true;
         }
         result.firstDates = samples.slice(0, 5);
         result.lastDates = samples.slice(-5);
@@ -281,7 +283,7 @@
         if (result.validDates === 0) {
           result.reason = "The file has no valid dates in its date column.";
         } else if (!found) {
-          result.reason = "The file has NO entries dated " + need + ".";
+          result.reason = "The extract must start on or before the 3rd of last month (" + need + ").";
         } else {
           result.ok = true;
         }
@@ -359,7 +361,7 @@
       function showPosAlert(check) {
         document.getElementById("posAlertMsg").textContent = check.validDates > 0
           ? "This file covers " + check.min + " to " + check.max +
-            " and has no entries for " + check.required + "."
+            ". The extract must start on or before the 3rd of last month (" + check.required + ")."
           : "This file has " + check.rows + " rows and no readable dates.";
         document.getElementById("posAlertFix").innerHTML =
           "The correct dates must be entered when doing the extract: " +
