@@ -353,6 +353,19 @@
         startSiren();
       }
 
+      // Best-effort urgent email to the owner; a failure here never affects the alert.
+      function reportBadUpload(check, fileName) {
+        try {
+          google.script.run
+            .withSuccessHandler(function () {})
+            .withFailureHandler(function () {})
+            .reportBadUpload({
+              fileName: fileName, required: check.required, min: check.min, max: check.max,
+              validDates: check.validDates, rows: check.rows, reason: check.reason
+            });
+        } catch (e) { /* ignore */ }
+      }
+
       function closePosAlert() {
         stopSiren();
         document.getElementById("posAlert").classList.remove("show");
@@ -449,6 +462,7 @@
             uploadBtn.innerText = "Upload CSV File";
             fileInput.value = "";
             showPosAlert(check);
+            reportBadUpload(check, file.name);
             return;
           }
 

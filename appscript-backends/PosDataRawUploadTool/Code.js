@@ -127,6 +127,55 @@ function processCSV(csvData, fileName) {
 }
 
 /**
+ * Called by upload.html when its client-side check blocks a file.
+ * Logs the blocked attempt and emails an urgent alert. Best-effort: never throws.
+ */
+function reportBadUpload(info) {
+  const clip = (v, n) => String(v == null ? "" : v).slice(0, n);
+  const i = info || {};
+  const fileName = clip(i.fileName, 200);
+  const required = clip(i.required, 20);
+  const covers = i.validDates > 0
+    ? clip(i.min, 20) + " to " + clip(i.max, 20)
+    : "no valid dates found";
+  const reason = clip(i.reason, 300);
+  const rows = Number(i.rows) || 0;
+  const when = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd HH:mm:ss") + " (Asia/Manila)";
+
+  try {
+    appendUploadHistory({
+      timestamp: new Date(),
+      dateRange: "",
+      rowsLoaded: 0,
+      fileName: fileName,
+      status: "Failed",
+      notes: "Blocked by page check: " + reason + " Required " + required + "."
+    });
+  } catch (e) { /* ignore */ }
+
+  try {
+    // At most one email per 30 seconds, so the endpoint cannot be used to flood the inbox.
+    const cache = CacheService.getScriptCache();
+    if (cache.get("badUploadMail")) return { sent: false, throttled: true };
+    cache.put("badUploadMail", "1", 30);
+
+    const body =
+      "An incorrect Lavar POS data upload was attempted and BLOCKED. Nothing was uploaded; the POS sheet was not changed.\n\n" +
+      "File: " + fileName + "\n" +
+      "Time: " + when + "\n" +
+      "Missing required date: " + required + " (1st day of last month)\n" +
+      "Date range the file covers: " + covers + "\n" +
+      "Rows in file: " + rows + "\n" +
+      "Problem: " + reason + "\n\n" +
+      "Re-export the POS extract so it includes the required date and upload it again.";
+    GmailApp.sendEmail("willmarbrin@gmail.com", "URGENT: Incorrect Lavar data upload", body);
+    return { sent: true };
+  } catch (e) {
+    return { sent: false };
+  }
+}
+
+/**
  * Return the most recent uploads for the HTML page.
  */
 function getUploadHistory() {
