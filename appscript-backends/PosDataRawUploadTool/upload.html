@@ -275,6 +275,8 @@
           if (max === null || key > max) max = key;
           if (key <= need) found = true;
         }
+        result.col = col;
+        result.head = rows.slice(0, 4).map(r => r.join(",").slice(0, 300));
         result.firstDates = samples.slice(0, 5);
         result.lastDates = samples.slice(-5);
         result.min = min || "";
@@ -390,7 +392,8 @@
             .reportBadUpload({
               fileName: fileName, required: check.required, min: check.min, max: check.max,
               validDates: check.validDates, rows: check.rows, reason: check.reason,
-              firstDates: check.firstDates, lastDates: check.lastDates
+              firstDates: check.firstDates, lastDates: check.lastDates,
+              col: check.col, head: check.head
             }, csvData);
         } catch (e) { failed(); }
       }
@@ -443,6 +446,9 @@
           const detail = item.status === "Success"
             ? item.dateRange
             : item.notes;
+          const linkHtml = item.link
+            ? ' <a href="' + escapeHtml(item.link) + '" target="_blank" rel="noopener"><b>Open file</b></a>'
+            : "";
 
           return `
             <tr>
@@ -450,7 +456,7 @@
               <td>${escapeHtml(item.fileName)}</td>
               <td class="${statusClass}">${escapeHtml(item.status)}</td>
               <td>${escapeHtml(item.rowsLoaded)}</td>
-              <td>${escapeHtml(detail)}</td>
+              <td>${escapeHtml(detail)}${linkHtml}</td>
             </tr>`;
         }).join("");
       }
