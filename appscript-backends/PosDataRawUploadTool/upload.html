@@ -446,17 +446,17 @@
           const detail = item.status === "Success"
             ? item.dateRange
             : item.notes;
-          const linkHtml = item.link
-            ? ' <a href="' + escapeHtml(item.link) + '" target="_blank" rel="noopener"><b>Open file</b></a>'
-            : "";
+          const nameHtml = item.link
+            ? '<a href="' + escapeHtml(item.link) + '" target="_blank" rel="noopener">' + escapeHtml(item.fileName) + '</a>'
+            : escapeHtml(item.fileName);
 
           return `
             <tr>
               <td>${escapeHtml(item.timestamp)}</td>
-              <td>${escapeHtml(item.fileName)}</td>
+              <td>${nameHtml}</td>
               <td class="${statusClass}">${escapeHtml(item.status)}</td>
               <td>${escapeHtml(item.rowsLoaded)}</td>
-              <td>${escapeHtml(detail)}${linkHtml}</td>
+              <td>${escapeHtml(detail)}</td>
             </tr>`;
         }).join("");
       }
