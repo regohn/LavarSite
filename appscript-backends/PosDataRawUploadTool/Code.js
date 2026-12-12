@@ -82,13 +82,20 @@ function processCSV(csvData, fileName) {
       ? `Successful Load Date range: ${formatDate(minDate)} - ${formatDate(maxDate)}`
       : "Successful Load: no valid dates found in column B";
 
+    // Keep a private Drive copy of every accepted upload (best-effort, never blocks the load).
+    const copy = saveCopyToDrive_("ACCEPTED_FOLDER_ID", ACCEPTED_FOLDER_NAME,
+      Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd HHmmss") + " - " + safeFileName,
+      String(csvData), "Accepted POS upload. " + rangeText);
+    trashOldAcceptedCopies_();
+
     appendUploadHistory({
       timestamp: new Date(),
       dateRange: rangeText,
       rowsLoaded: normalizedRows.length,
       fileName: safeFileName,
       status: "Success",
-      notes: ""
+      notes: "",
+      link: copy.url
     });
 
     // Email the original uploaded file as an attachment.
@@ -127,6 +134,47 @@ function processCSV(csvData, fileName) {
 }
 
 const REJECTED_FOLDER_NAME = "POS rejected uploads";
+const ACCEPTED_FOLDER_NAME = "POS uploads";
+const ACCEPTED_KEEP_DAYS = 30;
+
+/**
+ * Save text as a private file in a named Drive folder (folder id cached in Script Properties).
+ * Returns { url, error }. Never throws.
+ */
+function saveCopyToDrive_(propKey, folderName, fileName, text, description) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let folder = null;
+    const folderId = props.getProperty(propKey);
+    if (folderId) { try { folder = DriveApp.getFolderById(folderId); } catch (e) { folder = null; } }
+    if (!folder) {
+      folder = DriveApp.createFolder(folderName);
+      props.setProperty(propKey, folder.getId());
+    }
+    const file = folder.createFile(fileName, text, "text/csv");
+    if (description) file.setDescription(description);
+    return { url: file.getUrl(), error: "" };
+  } catch (e) {
+    return { url: "", error: String(e && e.message ? e.message : e) };
+  }
+}
+
+/**
+ * Move accepted-upload copies older than ACCEPTED_KEEP_DAYS to the Drive trash
+ * (recoverable for 30 more days). Rejected-upload evidence is never trashed.
+ */
+function trashOldAcceptedCopies_() {
+  try {
+    const folderId = PropertiesService.getScriptProperties().getProperty("ACCEPTED_FOLDER_ID");
+    if (!folderId) return;
+    const cutoff = Date.now() - ACCEPTED_KEEP_DAYS * 24 * 60 * 60 * 1000;
+    const files = DriveApp.getFolderById(folderId).getFiles();
+    while (files.hasNext()) {
+      const f = files.next();
+      if (f.getDateCreated().getTime() < cutoff) f.setTrashed(true);
+    }
+  } catch (e) { /* ignore */ }
+}
 const REJECTED_MAX_CHARS = 12 * 1024 * 1024;
 
 /**
@@ -157,22 +205,9 @@ function reportBadUpload(info, csvData) {
   // 1) Save a copy in Drive.
   let saved = false, driveUrl = "", driveError = "";
   if (hasFile) {
-    try {
-      const props = PropertiesService.getScriptProperties();
-      let folder = null;
-      const folderId = props.getProperty("REJECTED_FOLDER_ID");
-      if (folderId) { try { folder = DriveApp.getFolderById(folderId); } catch (e) { folder = null; } }
-      if (!folder) {
-        folder = DriveApp.createFolder(REJECTED_FOLDER_NAME);
-        props.setProperty("REJECTED_FOLDER_ID", folder.getId());
-      }
-      const file = folder.createFile(taggedName, text, "text/csv");
-      file.setDescription("Incorrect extract. Rejected by the POS upload date check on " + when + ". Reason: " + reason);
-      driveUrl = file.getUrl();
-      saved = true;
-    } catch (e) {
-      driveError = String(e && e.message ? e.message : e);
-    }
+    const r = saveCopyToDrive_("REJECTED_FOLDER_ID", REJECTED_FOLDER_NAME, taggedName, text,
+      "Incorrect extract. Rejected by the POS upload date check on " + when + ". Reason: " + reason);
+    saved = !!r.url; driveUrl = r.url; driveError = r.error;
   }
 
   try {
@@ -216,8 +251,9 @@ function reportBadUpload(info, csvData) {
 }
 
 /**
- * Run this once from the Apps Script editor (Run button) to approve Drive access,
- * which is needed to save rejected files. Does nothing else.
+ * Run this once from the Apps Script editor (Run button) to approve Drive access.
+ * One approval covers saving accepted copies ("POS uploads") and rejected files
+ * ("POS rejected uploads"). Does nothing else.
  */
 function authorizeDriveOnce() {
   DriveApp.getRootFolder();
