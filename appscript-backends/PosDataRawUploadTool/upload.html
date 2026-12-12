@@ -176,11 +176,10 @@
 
     <div id="posAlert" role="alertdialog" aria-live="assertive">
       <div id="posAlertBox">
-        <h1>&#9888; UPLOAD IS INCORRECT<br />IT MUST BE CORRECTED</h1>
+        <h1>UPLOAD IS INCORRECT<br />IT MUST BE CORRECTED</h1>
         <p id="posAlertMsg"></p>
-        <p id="posAlertRange"></p>
         <p id="posAlertFix"></p>
-        <p><b>Nothing was uploaded.</b></p>
+        <p>Nothing was uploaded.</p>
         <p id="posAlertReport"></p>
         <button type="button" id="posAlertStop" onclick="closePosAlert()">STOP SIREN &amp; CLOSE</button>
       </div>
@@ -354,17 +353,13 @@
       }
 
       function showPosAlert(check) {
-        document.getElementById("posAlertMsg").textContent =
-          check.reason + " Required: entries on " + check.required +
-          " (the 1st day of last month).";
-        document.getElementById("posAlertRange").textContent = check.validDates > 0
-          ? "This file only covers " + check.min + " to " + check.max +
-            " (" + check.rows + " rows)."
+        document.getElementById("posAlertMsg").textContent = check.validDates > 0
+          ? "This file covers " + check.min + " to " + check.max +
+            " and has no entries for " + check.required + "."
           : "This file has " + check.rows + " rows and no readable dates.";
         document.getElementById("posAlertFix").innerHTML =
-          "The <b>correct dates must be entered when doing the extract</b>: " +
-          "it must start on or before <b>" + check.required + "</b> (the 1st of last month) " +
-          "and run up to today. Re-do the extract, then upload again.";
+          "The correct dates must be entered when doing the extract: " +
+          "Re-do the extract, then upload again.";
         document.getElementById("posAlertReport").textContent = "Reporting this to Sir Willmar...";
         document.getElementById("posAlert").classList.add("show");
         startSiren();
