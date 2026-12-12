@@ -17,6 +17,7 @@
   .app { max-width: 720px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; background: #f6f8fa; box-shadow: 0 0 12px rgba(0,0,0,.12); }
   .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--green); color: #fff; }
   .top h1 { margin: 0; font-size: 14px; flex: 1; }
+  .top a { background: rgba(255,255,255,.18); color: #fff; text-decoration: none; padding: 7px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
   .top button { background: rgba(255,255,255,.18); padding: 7px 10px; font-size: 11px; }
   .view { flex: 1; overflow-y: auto; padding: 10px; position: relative; }
   .hidden { display: none !important; }
@@ -115,6 +116,7 @@
 <body>
 <div class="app">
   <div class="top">
+    <a id="homeBtn" href="https://regohn.github.io/LavarSite/pickuprequest.html">🏠 Home</a>
     <h1 id="title">Payment Inbox</h1>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
