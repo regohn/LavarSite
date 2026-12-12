@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>POS CSV Upload</title>
+    <link
+      href="https://maxcdn.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <style>
+      .form-container {
+        max-width: 900px;
+        margin: auto;
+        margin-top: 50px;
+        padding: 20px;
+        box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+        background-color: #fff;
+      }
+      .button-container {
+        display: flex;
+        justify-content: center;
+        margin-top: 15px;
+      }
+      button {
+        padding: 10px 20px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        border: none;
+        border-radius: 5px;
+        background-color: #4CAF50;
+        color: white;
+        min-width: 150px;
+      }
+      button:disabled {
+        background-color: #9e9e9e !important;
+        cursor: not-allowed;
+      }
+      .history-table {
+        font-size: 0.85rem;
+      }
+      .history-table td,
+      .history-table th {
+        vertical-align: middle;
+      }
+      .status-success {
+        color: #155724;
+        font-weight: 600;
+      }
+      .status-failed {
+        color: #721c24;
+        font-weight: 600;
+      }
+      #posAlert {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        background: rgba(0, 0, 0, 0.55);
+        align-items: center;
+        justify-content: center;
+      }
+      #posAlert.show { display: flex; }
+      #posAlertBox {
+        box-sizing: border-box;
+        width: 75vw;
+        height: 75vh;
+        min-width: 280px;
+        background: #d90000;
+        color: #fff;
+        border: 8px solid #fff;
+        border-radius: 16px;
+        box-shadow: 0 0 60px 10px #ff0000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 24px;
+        overflow: auto;
+        animation: posFlash 0.7s infinite alternate;
+      }
+      @keyframes posFlash {
+        from { background: #d90000; }
+        to { background: #7a0000; }
+      }
+      #posAlertBox h1 {
+        font-size: clamp(32px, 7vw, 90px);
+        font-weight: 900;
+        margin: 0 0 16px;
+        line-height: 1.05;
+      }
+      #posAlertBox p {
+        font-size: clamp(18px, 2.6vw, 34px);
+        margin: 6px 0;
+      }
+      #posAlertStop {
+        margin-top: 24px;
+        font-size: clamp(18px, 2.6vw, 32px);
+        padding: 16px 40px;
+        background: #fff;
+        color: #b00000;
+        font-weight: 800;
+        border-radius: 12px;
+      }
+    </style>
+  </head>
+  <body class="bg-light">
+    <div class="container">
+      <div class="form-container">
+        <h4 class="text-center mb-4">POS CSV Upload</h4>
+        <div class="text-center mb-3">
+          <a href="https://regohn.github.io/LavarSite/pickuprequestsummary.html"> Requests Summary </a> |
+          <a href="https://regohn.github.io/LavarSite/pickuprequest.html"> Request Forms </a> |
+          <a href="https://regohn.github.io/LavarSite/pickup.html"> Pickup </a> |
+          <a href="https://regohn.github.io/LavarSite/delivery.html"> Delivery </a> |
+          <a href="https://regohn.github.io/LavarSite/deliverysummary.html"> DVS </a> |
+          <a href="https://regohn.github.io/LavarSite/LavarFormSubmission.html"> Fold </a> |
+          <a href="https://regohn.github.io/LavarSite/upload.html"><b>POS Upload</b></a>
+          <br /><br />
+        </div>
+
+        <form onsubmit="event.preventDefault(); uploadCSV();">
+          <div class="form-group">
+            <label for="csvFile">Select CSV file to upload</label>
+            <input
+              type="file"
+              id="csvFile"
+              accept=".csv,text/csv"
+              class="form-control"
+              required
+            />
+          </div>
+          <div class="button-container">
+            <button id="uploadBtn" type="submit">Upload CSV File</button>
+          </div>
+        </form>
+
+        <hr class="my-4" />
+
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h5 class="mb-0">Recent Uploads</h5>
+          <button
+            type="button"
+            id="refreshHistoryBtn"
+            class="btn btn-sm btn-secondary"
+            style="min-width: 90px; padding: 5px 10px"
+            onclick="loadHistory()"
+          >
+            Refresh
+          </button>
+        </div>
+
+        <div class="table-responsive">
+          <table class="table table-striped table-bordered history-table">
+            <thead class="thead-light">
+              <tr>
+                <th>Timestamp</th>
+                <th>File Name</th>
+                <th>Status</th>
+                <th>Rows</th>
+                <th>Date Range / Notes</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody">
+              <tr>
+                <td colspan="5" class="text-center">Loading history...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="posAlert" role="alertdialog" aria-live="assertive">
+      <div id="posAlertBox">
+        <h1>&#9888; UPLOAD IS INCORRECT<br />IT MUST BE CORRECTED</h1>
+        <p id="posAlertMsg"></p>
+        <p id="posAlertRange"></p>
+        <p><b>Nothing was uploaded.</b> Re-export the POS file so it covers the date above, then upload again.</p>
+        <button type="button" id="posAlertStop" onclick="closePosAlert()">STOP SIREN &amp; CLOSE</button>
+      </div>
+    </div>
+
+    <script>
+      // ---- POS file check (runs in the browser, before anything is sent) ----
+      // The sheet's column B is built from the CSV's first column (DATE CREATED).
+      // Every upload replaces the whole POS tab, so the file must always contain
+      // entries on the 1st day of the PREVIOUS month (Asia/Manila "today").
+      function manilaToday() {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit"
+        }).formatToParts(new Date());
+        const get = t => Number(parts.find(p => p.type === t).value);
+        return { y: get("year"), m: get("month"), d: get("day") };
+      }
+
+      function requiredFirstDay(today) {
+        let y = today.y, m = today.m - 1;
+        if (m < 1) { m = 12; y -= 1; }
+        return { y: y, m: m, d: 1 };
+      }
+
+      function pad2(n) { return String(n).padStart(2, "0"); }
+      function ymd(o) { return o.y + "-" + pad2(o.m) + "-" + pad2(o.d); }
+
+      // Quote-aware CSV reader (handles commas, quotes and line breaks inside fields).
+      function parseCsvRows(text) {
+        const rows = [];
+        let row = [], field = "", inQuotes = false;
+        text = String(text).replace(/^\uFEFF/, "");
+        for (let i = 0; i < text.length; i++) {
+          const c = text[i];
+          if (inQuotes) {
+            if (c === '"') {
+              if (text[i + 1] === '"') { field += '"'; i++; } else { inQuotes = false; }
+            } else { field += c; }
+          } else if (c === '"') { inQuotes = true; }
+          else if (c === ",") { row.push(field); field = ""; }
+          else if (c === "\n" || c === "\r") {
+            if (c === "\r" && text[i + 1] === "\n") i++;
+            row.push(field); field = "";
+            rows.push(row); row = [];
+          } else { field += c; }
+        }
+        if (field !== "" || row.length) { row.push(field); rows.push(row); }
+        return rows;
+      }
+
+      function parseDateText(v) {
+        const t = String(v == null ? "" : v).trim();
+        let m = t.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?!\d)/);
+        if (m) return { y: +m[1], m: +m[2], d: +m[3] };
+        m = t.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})(?!\d)/);
+        if (m) return { y: +m[3], m: +m[1], d: +m[2] };
+        return null;
+      }
+
+      function validDate(o) {
+        if (!o || o.m < 1 || o.m > 12 || o.d < 1 || o.d > 31) return false;
+        const dt = new Date(Date.UTC(o.y, o.m - 1, o.d));
+        return dt.getUTCFullYear() === o.y && dt.getUTCMonth() === o.m - 1 && dt.getUTCDate() === o.d;
+      }
+
+      // Returns { ok, required, min, max, validDates, rows, reason }
+      function checkPosCsv(text, today) {
+        const need = ymd(requiredFirstDay(today || manilaToday()));
+        const result = { ok: false, required: need, min: "", max: "", validDates: 0, rows: 0, reason: "" };
+        let rows;
+        try { rows = parseCsvRows(text); } catch (e) { rows = []; }
+        rows = rows.filter(r => r.some(v => String(v).trim() !== ""));
+        result.rows = rows.length;
+
+        // Date column = the "DATE CREATED" header, otherwise the first column.
+        let col = 0;
+        if (rows.length) {
+          const idx = rows[0].findIndex(h => /date\s*created/i.test(String(h)));
+          if (idx >= 0) col = idx;
+        }
+
+        let found = false, min = null, max = null;
+        for (const r of rows) {
+          const dt = parseDateText(r[col]);
+          if (!validDate(dt)) continue;
+          const key = ymd(dt);
+          result.validDates++;
+          if (min === null || key < min) min = key;
+          if (max === null || key > max) max = key;
+          if (key === need) found = true;
+        }
+        result.min = min || "";
+        result.max = max || "";
+
+        if (result.validDates === 0) {
+          result.reason = "The file has no valid dates in its date column.";
+        } else if (!found) {
+          result.reason = "The file has NO entries dated " + need + ".";
+        } else {
+          result.ok = true;
+        }
+        return result;
+      }
+
+      // ---- Siren (Web Audio, no audio file needed) ----
+      let sirenCtx = null, sirenNodes = null;
+
+      // Must be called inside the click/submit handler so the browser allows sound.
+      function primeSiren() {
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          if (!sirenCtx) sirenCtx = new AC();
+          if (sirenCtx.state === "suspended") sirenCtx.resume();
+        } catch (e) { /* no audio available */ }
+      }
+
+      function startSiren() {
+        try {
+          primeSiren();
+          if (!sirenCtx || sirenNodes) return;
+          const ctx = sirenCtx;
+          const master = ctx.createGain();
+          master.gain.value = 1.0;
+          const comp = ctx.createDynamicsCompressor();
+          master.connect(comp);
+          comp.connect(ctx.destination);
+
+          // Two harsh waves sweeping 600-1400 Hz about 1.5 times a second.
+          const lfo = ctx.createOscillator();
+          lfo.frequency.value = 1.5;
+          const lfoDepth = ctx.createGain();
+          lfoDepth.gain.value = 400;
+          lfo.connect(lfoDepth);
+
+          const oscs = ["sawtooth", "square"].map(type => {
+            const o = ctx.createOscillator();
+            o.type = type;
+            o.frequency.value = 1000;
+            lfoDepth.connect(o.frequency);
+            const g = ctx.createGain();
+            g.gain.value = type === "square" ? 0.5 : 0.8;
+            o.connect(g);
+            g.connect(master);
+            o.start();
+            return o;
+          });
+          lfo.start();
+          sirenNodes = { oscs: oscs, lfo: lfo, master: master };
+        } catch (e) { /* ignore audio errors; the red alert still shows */ }
+      }
+
+      function stopSiren() {
+        if (!sirenNodes) return;
+        try {
+          sirenNodes.oscs.forEach(o => o.stop());
+          sirenNodes.lfo.stop();
+          sirenNodes.master.disconnect();
+        } catch (e) { /* already stopped */ }
+        sirenNodes = null;
+      }
+
+      function showPosAlert(check) {
+        document.getElementById("posAlertMsg").textContent =
+          check.reason + " Required: entries on " + check.required +
+          " (the 1st day of last month).";
+        document.getElementById("posAlertRange").textContent = check.validDates > 0
+          ? "This file only covers " + check.min + " to " + check.max +
+            " (" + check.rows + " rows)."
+          : "This file has " + check.rows + " rows and no readable dates.";
+        document.getElementById("posAlert").classList.add("show");
+        startSiren();
+      }
+
+      function closePosAlert() {
+        stopSiren();
+        document.getElementById("posAlert").classList.remove("show");
+      }
+    </script>
+
+    <script>
+      function escapeHtml(value) {
+        const text = String(value == null ? "" : value);
+        const div = document.createElement("div");
+        div.textContent = text;
+        return div.innerHTML;
+      }
+
+      function loadHistory() {
+        const refreshButton = document.getElementById("refreshHistoryBtn");
+        refreshButton.disabled = true;
+
+        google.script.run
+          .withSuccessHandler(history => {
+            refreshButton.disabled = false;
+            renderHistory(history);
+          })
+          .withFailureHandler(err => {
+            refreshButton.disabled = false;
+            document.getElementById("historyTableBody").innerHTML =
+              '<tr><td colspan="5" class="text-center text-danger">Could not load upload history.</td></tr>';
+            Swal.fire("Error", err.message, "error");
+          })
+          .getUploadHistory();
+      }
+
+      function renderHistory(history) {
+        const tableBody = document.getElementById("historyTableBody");
+
+        if (!history || history.length === 0) {
+          tableBody.innerHTML =
+            '<tr><td colspan="5" class="text-center text-muted">No uploads recorded yet.</td></tr>';
+          return;
+        }
+
+        tableBody.innerHTML = history.map(item => {
+          const statusClass = item.status === "Success"
+            ? "status-success"
+            : "status-failed";
+          const detail = item.status === "Success"
+            ? item.dateRange
+            : item.notes;
+
+          return `
+            <tr>
+              <td>${escapeHtml(item.timestamp)}</td>
+              <td>${escapeHtml(item.fileName)}</td>
+              <td class="${statusClass}">${escapeHtml(item.status)}</td>
+              <td>${escapeHtml(item.rowsLoaded)}</td>
+              <td>${escapeHtml(detail)}</td>
+            </tr>`;
+        }).join("");
+      }
+
+      function uploadCSV() {
+        const fileInput = document.getElementById("csvFile");
+        const uploadBtn = document.getElementById("uploadBtn");
+
+        if (fileInput.files.length === 0) {
+          Swal.fire("Error", "Please select a CSV file", "error");
+          return;
+        }
+
+        const file = fileInput.files[0];
+        if (file.size > 10 * 1024 * 1024) {
+          Swal.fire("Error", "The CSV file must be smaller than 10 MB", "error");
+          return;
+        }
+
+        uploadBtn.disabled = true;
+        uploadBtn.innerText = "Uploading...";
+
+        primeSiren(); // allow sound: this runs from the Upload button click
+
+        const reader = new FileReader();
+        reader.onerror = function () {
+          uploadBtn.disabled = false;
+          uploadBtn.innerText = "Upload CSV File";
+          Swal.fire("Error", "Could not read the selected CSV file", "error");
+        };
+        reader.onload = function (e) {
+          const csvData = e.target.result;
+
+          // Client-side check BEFORE anything is sent to the server.
+          const check = checkPosCsv(csvData);
+          if (!check.ok) {
+            uploadBtn.disabled = false;
+            uploadBtn.innerText = "Upload CSV File";
+            fileInput.value = "";
+            showPosAlert(check);
+            return;
+          }
+
+          google.script.run
+            .withSuccessHandler((result) => {
+              Swal.fire("Success", result.message, "success");
+              uploadBtn.disabled = false;
+              uploadBtn.innerText = "Upload Complete";
+              fileInput.value = "";
+              loadHistory();
+            })
+            .withFailureHandler((err) => {
+              Swal.fire("Error", err.message, "error");
+              uploadBtn.disabled = false;
+              uploadBtn.innerText = "Upload Failed";
+              loadHistory();
+            })
+            .processCSV(csvData, file.name);
+        };
+        reader.readAsText(file);
+      }
+
+      document.addEventListener("DOMContentLoaded", loadHistory);
+    </script>
+  </body>
+</html>
