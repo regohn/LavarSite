@@ -248,7 +248,7 @@
       // Returns { ok, required, min, max, validDates, rows, reason }
       function checkPosCsv(text, today) {
         const need = ymd(requiredFirstDay(today || manilaToday()));
-        const result = { ok: false, required: need, min: "", max: "", validDates: 0, rows: 0, reason: "" };
+        const result = { firstDates: [], lastDates: [], ok: false, required: need, min: "", max: "", validDates: 0, rows: 0, reason: "" };
         let rows;
         try { rows = parseCsvRows(text); } catch (e) { rows = []; }
         rows = rows.filter(r => r.some(v => String(v).trim() !== ""));
@@ -262,15 +262,19 @@
         }
 
         let found = false, min = null, max = null;
+        const samples = [];
         for (const r of rows) {
           const dt = parseDateText(r[col]);
           if (!validDate(dt)) continue;
+          samples.push(String(r[col]).trim());
           const key = ymd(dt);
           result.validDates++;
           if (min === null || key < min) min = key;
           if (max === null || key > max) max = key;
           if (key === need) found = true;
         }
+        result.firstDates = samples.slice(0, 5);
+        result.lastDates = samples.slice(-5);
         result.min = min || "";
         result.max = max || "";
 
@@ -360,14 +364,14 @@
         document.getElementById("posAlertFix").innerHTML =
           "The correct dates must be entered when doing the extract: " +
           "Re-do the extract, then upload again.";
-        document.getElementById("posAlertReport").textContent = "Reporting this to Sir Willmar...";
+        document.getElementById("posAlertReport").textContent = "Saving the file and reporting this to Sir Willmar...";
         document.getElementById("posAlert").classList.add("show");
         startSiren();
       }
 
       // Urgent email to the owner. Best-effort: the alert never depends on it,
       // and the "reported" line is only shown if the server confirms the email.
-      function reportBadUpload(check, fileName) {
+      function reportBadUpload(check, fileName, csvData) {
         const line = document.getElementById("posAlertReport");
         const failed = function () {
           line.textContent = "Could not report this automatically - please tell Sir Willmar right away.";
@@ -375,15 +379,17 @@
         try {
           google.script.run
             .withSuccessHandler(function (r) {
-              if (r && (r.sent || r.throttled)) {
-                line.innerHTML = "<b>This incorrect upload has been reported to Sir Willmar.</b>";
+              if (r && r.sent) {
+                line.innerHTML = "<b>This incorrect upload has been reported to Sir Willmar.</b>" +
+                  "<br />The file was saved and sent to Sir Willmar for review.";
               } else { failed(); }
             })
             .withFailureHandler(failed)
             .reportBadUpload({
               fileName: fileName, required: check.required, min: check.min, max: check.max,
-              validDates: check.validDates, rows: check.rows, reason: check.reason
-            });
+              validDates: check.validDates, rows: check.rows, reason: check.reason,
+              firstDates: check.firstDates, lastDates: check.lastDates
+            }, csvData);
         } catch (e) { failed(); }
       }
 
@@ -483,7 +489,7 @@
             uploadBtn.innerText = "Upload CSV File";
             fileInput.value = "";
             showPosAlert(check);
-            reportBadUpload(check, file.name);
+            reportBadUpload(check, file.name, csvData);
             return;
           }
 

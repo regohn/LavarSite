@@ -126,53 +126,99 @@ function processCSV(csvData, fileName) {
   }
 }
 
+const REJECTED_FOLDER_NAME = "POS rejected uploads";
+const REJECTED_MAX_CHARS = 12 * 1024 * 1024;
+
 /**
  * Called by upload.html when its client-side check blocks a file.
- * Logs the blocked attempt and emails an urgent alert. Best-effort: never throws.
+ * The file is NOT processed into the POS sheet. Instead it is kept as evidence:
+ * saved in the Drive folder "POS rejected uploads" and emailed to the owner as an
+ * attachment with the details. Each step is best-effort; never throws.
+ * Returns { sent: boolean, saved: boolean }.
  */
-function reportBadUpload(info) {
+function reportBadUpload(info, csvData) {
   const clip = (v, n) => String(v == null ? "" : v).slice(0, n);
   const i = info || {};
-  const fileName = clip(i.fileName, 200);
+  const fileName = clip(i.fileName, 200) || "POS_Upload.csv";
   const required = clip(i.required, 20);
   const covers = i.validDates > 0
     ? clip(i.min, 20) + " to " + clip(i.max, 20)
     : "no valid dates found";
   const reason = clip(i.reason, 300);
   const rows = Number(i.rows) || 0;
-  const when = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd HH:mm:ss") + " (Asia/Manila)";
+  const now = new Date();
+  const when = Utilities.formatDate(now, "Asia/Manila", "yyyy-MM-dd HH:mm:ss") + " (Asia/Manila)";
+  const stamp = Utilities.formatDate(now, "Asia/Manila", "yyyy-MM-dd HHmmss");
+  const taggedName = "INCORRECT EXTRACT - " + stamp + " - " + fileName;
+  const list = a => (Array.isArray(a) ? a : []).slice(0, 8).map(x => clip(x, 40)).join(" | ") || "(none)";
+  const text = csvData == null ? "" : String(csvData);
+  const hasFile = text.length > 0 && text.length <= REJECTED_MAX_CHARS;
 
   try {
     appendUploadHistory({
-      timestamp: new Date(),
+      timestamp: now,
       dateRange: "",
       rowsLoaded: 0,
       fileName: fileName,
       status: "Failed",
-      notes: "Blocked by page check: " + reason + " Required " + required + "."
+      notes: "Incorrect extract - blocked by page check: " + reason + " Required " + required + ". File kept for review."
     });
   } catch (e) { /* ignore */ }
 
-  try {
-    // At most one email per 30 seconds, so the endpoint cannot be used to flood the inbox.
-    const cache = CacheService.getScriptCache();
-    if (cache.get("badUploadMail")) return { sent: false, throttled: true };
-    cache.put("badUploadMail", "1", 30);
+  // 1) Save a copy in Drive.
+  let saved = false, driveUrl = "", driveError = "";
+  if (hasFile) {
+    try {
+      const props = PropertiesService.getScriptProperties();
+      let folder = null;
+      const folderId = props.getProperty("REJECTED_FOLDER_ID");
+      if (folderId) { try { folder = DriveApp.getFolderById(folderId); } catch (e) { folder = null; } }
+      if (!folder) {
+        folder = DriveApp.createFolder(REJECTED_FOLDER_NAME);
+        props.setProperty("REJECTED_FOLDER_ID", folder.getId());
+      }
+      const file = folder.createFile(taggedName, text, "text/csv");
+      file.setDescription("Incorrect extract. Rejected by the POS upload date check on " + when + ". Reason: " + reason);
+      driveUrl = file.getUrl();
+      saved = true;
+    } catch (e) {
+      driveError = String(e && e.message ? e.message : e);
+    }
+  }
 
+  // 2) Email with the file attached.
+  try {
     const body =
-      "An incorrect Lavar POS data upload was attempted and BLOCKED. Nothing was uploaded; the POS sheet was not changed.\n\n" +
+      "INCORRECT EXTRACT. An incorrect Lavar POS data upload was attempted and BLOCKED. Nothing was processed; the POS sheet was not changed.\n" +
+      "The file is attached so you can see exactly what was extracted.\n\n" +
       "File: " + fileName + "\n" +
       "Time: " + when + "\n" +
+      "Problem: " + reason + "\n" +
       "Missing required date: " + required + " (1st day of last month)\n" +
       "Date range the file covers: " + covers + "\n" +
-      "Rows in file: " + rows + "\n" +
-      "Problem: " + reason + "\n\n" +
-      "Re-export the POS extract so it includes the required date and upload it again.";
-    GmailApp.sendEmail("willmarbrin@gmail.com", "URGENT: Incorrect Lavar data upload", body);
-    return { sent: true };
+      "Rows in file: " + rows + "   (rows with a readable date: " + (Number(i.validDates) || 0) + ")\n" +
+      "First date values in file: " + list(i.firstDates) + "\n" +
+      "Last date values in file: " + list(i.lastDates) + "\n\n" +
+      (saved ? "Copy saved in Drive: " + driveUrl + "\n"
+             : (hasFile ? "Drive copy could not be saved (" + driveError + ").\n"
+                        : "The file was empty or too large to attach.\n")) +
+      "\nThe correct dates must be entered when doing the extract.";
+    const options = {};
+    if (hasFile) options.attachments = [Utilities.newBlob(text, "text/csv", taggedName)];
+    GmailApp.sendEmail("willmarbrin@gmail.com", "URGENT: Incorrect Lavar data upload", body, options);
+    return { sent: true, saved: saved };
   } catch (e) {
-    return { sent: false };
+    return { sent: false, saved: saved };
   }
+}
+
+/**
+ * Run this once from the Apps Script editor (Run button) to approve Drive access,
+ * which is needed to save rejected files. Does nothing else.
+ */
+function authorizeDriveOnce() {
+  DriveApp.getRootFolder();
+  return "Drive access approved";
 }
 
 /**
