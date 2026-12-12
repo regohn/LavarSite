@@ -179,7 +179,9 @@
         <h1>&#9888; UPLOAD IS INCORRECT<br />IT MUST BE CORRECTED</h1>
         <p id="posAlertMsg"></p>
         <p id="posAlertRange"></p>
-        <p><b>Nothing was uploaded.</b> Re-export the POS file so it covers the date above, then upload again.</p>
+        <p id="posAlertFix"></p>
+        <p><b>Nothing was uploaded.</b></p>
+        <p id="posAlertReport"></p>
         <button type="button" id="posAlertStop" onclick="closePosAlert()">STOP SIREN &amp; CLOSE</button>
       </div>
     </div>
@@ -359,21 +361,35 @@
           ? "This file only covers " + check.min + " to " + check.max +
             " (" + check.rows + " rows)."
           : "This file has " + check.rows + " rows and no readable dates.";
+        document.getElementById("posAlertFix").innerHTML =
+          "The <b>correct dates must be entered when doing the extract</b>: " +
+          "it must start on or before <b>" + check.required + "</b> (the 1st of last month) " +
+          "and run up to today. Re-do the extract, then upload again.";
+        document.getElementById("posAlertReport").textContent = "Reporting this to Sir Willmar...";
         document.getElementById("posAlert").classList.add("show");
         startSiren();
       }
 
-      // Best-effort urgent email to the owner; a failure here never affects the alert.
+      // Urgent email to the owner. Best-effort: the alert never depends on it,
+      // and the "reported" line is only shown if the server confirms the email.
       function reportBadUpload(check, fileName) {
+        const line = document.getElementById("posAlertReport");
+        const failed = function () {
+          line.textContent = "Could not report this automatically - please tell Sir Willmar right away.";
+        };
         try {
           google.script.run
-            .withSuccessHandler(function () {})
-            .withFailureHandler(function () {})
+            .withSuccessHandler(function (r) {
+              if (r && (r.sent || r.throttled)) {
+                line.innerHTML = "<b>This incorrect upload has been reported to Sir Willmar.</b>";
+              } else { failed(); }
+            })
+            .withFailureHandler(failed)
             .reportBadUpload({
               fileName: fileName, required: check.required, min: check.min, max: check.max,
               validDates: check.validDates, rows: check.rows, reason: check.reason
             });
-        } catch (e) { /* ignore */ }
+        } catch (e) { failed(); }
       }
 
       function closePosAlert() {
