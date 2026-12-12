@@ -63,7 +63,9 @@
   .dots i { display: inline-block; width: 6px; height: 6px; margin: 0 1px; border-radius: 3px; background: var(--mut); animation: blink 1.2s infinite; }
   .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
   @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
-  .toolbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
+  .toolbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: nowrap; }
+  .toolbar input { flex: 1; min-width: 0; padding: 6px 8px; font-size: 12px; height: 31px; }
+  .toolbar button, .toolbar .seg button { white-space: nowrap; }
   .toolbar .seg { display: flex; border: 1px solid var(--green); border-radius: 8px; overflow: hidden; }
   .toolbar .seg button { border-radius: 0; background: #fff; color: var(--green); padding: 6px 12px; font-size: 11px; }
   .toolbar .seg button.on { background: var(--green); color: #fff; }
@@ -138,11 +140,10 @@
       <div class="seg" id="groupSeg">
         <button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button>
       </div>
-      <span class="sp"></span>
-      <button class="ghost small" id="collapseAll">Collapse all</button>
-      <button class="ghost small" id="expandAll">Expand all</button>
+      <input id="filterInput" type="text" placeholder="🔍 Customer / JO#" />
+      <button class="ghost small" id="collapseAll" title="Collapse all">Collapse</button>
+      <button class="ghost small" id="expandAll" title="Expand all">Expand</button>
     </div>
-    <input id="filterInput" type="text" placeholder="Search customer or JO#" style="margin-bottom:8px" />
     <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
     <div id="feed"></div>
     <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
