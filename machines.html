@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lavar – Machines</title>
+<style>
+  :root { --bg:#0f1720; --card:#17212c; --line:#243241; --text:#e8eef4; --muted:#8a9bab; --free:#3ccf8e; --run:#f2a93b; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  .card { width:100%; max-width:440px; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; }
+  h1 { margin:0 0 6px; font-size:20px; letter-spacing:.5px; }
+  p { color:var(--muted); line-height:1.5; margin:0 0 16px; font-size:14px; }
+  a.btn { display:block; text-align:center; text-decoration:none; font-weight:700; padding:14px; border-radius:12px;
+          background:var(--free); color:#062615; font-size:17px; }
+  .note { margin-top:14px; font-size:13px; color:var(--run); }
+  .back { display:inline-block; margin-top:16px; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>LAVAR · Machines</h1>
+    <p>Start washers and dryers by J.O. #. This runs on the shop's own device, so it only opens on the shop Wi-Fi.</p>
+    <a class="btn" id="go" href="#">Open Machines</a>
+    <div class="note">Connect to the shop Wi-Fi (ELS-CSI ECOMS) first. If it doesn't open, the shop device is off or its address changed.</div>
+    <a class="back" href="javascript:history.back()">← Back</a>
+  </div>
+<script>
+  // Address of the shop helper (tablet now, mini PC later). Change it here only.
+  var HELPER_URL = 'http://192.168.210.103:8080';
+  document.getElementById('go').href = HELPER_URL;
+</script>
+</body>
+</html>
