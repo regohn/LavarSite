@@ -29,12 +29,12 @@ var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'L
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
-  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType'];
+  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType', 'FileHash'];
 var PI_SERVICE_TYPES = ['Delivery', 'In-Shop Pickup'];   // same values delivery.html writes; chosen per upload
 // Payment type chosen on every upload. Label shown on the page -> value written to the Delivery tab (same values delivery.html uses).
 var PI_PAY_TYPES = { 'Cash': 'Cash', 'G-Cash': 'G-Cash', 'Unpaid': 'Unpaid', 'Other Online Payment': 'Other Online Banking' };
 function piPayLabel_(stored) { for (var k in PI_PAY_TYPES) if (PI_PAY_TYPES[k] === stored) return k; return String(stored || ''); }
-function piNeedsScreenshot_(stored) { return stored === 'G-Cash' || stored === 'Other Online Banking'; }
+function piNeedsScreenshot_(stored) { return stored === 'G-Cash' || stored === 'Other Online Banking' || stored === 'Auto'; }   // 'Auto' = an older page that did not send a payment type: the type is taken from the screenshot
 var PI_TOOL_NAME = 'Delivery Upload Tool';              // written to the Delivery tab's "Tool Name" column
 
 var PI_SESSION_SECONDS = 1800;            // 30 minutes, renewed by every request (inactivity timeout)
@@ -329,7 +329,7 @@ function piUpload_(p, sess) {
     if (!jos.length) return { result: 'error', error: 'Type the JO# first.' };
     var serviceType = PI_SERVICE_TYPES.indexOf(String(p.serviceType || '')) > -1 ? String(p.serviceType) : '';
     if (!serviceType) return { result: 'error', error: 'Choose Delivery or In-Shop Pickup first.' };
-    var payType = PI_PAY_TYPES[String(p.paymentType || '')] || '';
+    var payType = (p.paymentType === undefined && nfiles > 0) ? 'Auto' : (PI_PAY_TYPES[String(p.paymentType || '')] || '');
     if (!payType) return { result: 'error', error: 'Choose a payment type first (Cash, G-Cash, Unpaid or Other Online Payment).' };
     if (piNeedsScreenshot_(payType) && !nfiles) return { result: 'error', error: 'Add the payment screenshot first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
@@ -376,6 +376,19 @@ function piUpload_(p, sess) {
       });
     }
 
+    // The same first picture already sent in this chat (a double tap, or a retry with a new id) is not saved twice.
+    var fileHash = '';
+    if (nfiles && p.f0) {
+      try { fileHash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, Utilities.base64Decode(p.f0))); } catch (eh) { fileHash = ''; }
+      if (fileHash) {
+        for (var hi = 0; hi < msgs.rows.length; hi++) {
+          var hm = msgs.rows[hi];
+          if (hm.Kind === 'upload' && String(hm.FileHash) === fileHash && String(hm.Status) !== 'Deleted' && String(hm.Sender) === String(sess.name)) {
+            return { result: 'success', uploadId: String(hm.MsgID), chatId: hm.ChatID, duplicate: true };
+          }
+        }
+      }
+    }
     var folder = piGetUploadFolder_();
     var ids = [];
     for (var n = 0; n < nfiles; n++) {
@@ -391,7 +404,7 @@ function piUpload_(p, sess) {
 
     piAppendMsg_({
       MsgID: uploadId, ChatID: chatId, Time: now, Sender: sess.name, Kind: 'upload',
-      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0, ServiceType: serviceType, PaymentType: payType
+      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0, ServiceType: serviceType, PaymentType: payType, FileHash: fileHash
     });
     piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, chatRow, { LastActivity: now, Status: 'Queued', LastText: 'Waiting to be read' });
     piScheduleRun_(60);
@@ -534,7 +547,7 @@ function piDeleteChat_(p, sess) {
   try {
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(p.chatId); })[0];
-    if (!c || String(c.StartedBy) !== String(sess.name) || String(c.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
+    if (!c || (String(c.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(c.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
     if (new Date().getTime() > piMs_(c.StartedAt) + PI_DELETE_MINUTES * 60000) {
       return { result: 'error', error: 'Delete is only available for ' + PI_DELETE_MINUTES + ' minutes after the chat is started.' };
     }
@@ -565,7 +578,7 @@ function piEdit_(p, sess) {
     if (!m) return { result: 'error', error: 'Upload not found.' };
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var chat = chats.rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
-    if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted' || String(m.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
+    if (!chat || (String(chat.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(chat.Status) === 'Deleted' || String(m.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
     var mine = msgs.rows.filter(function (x) { return String(x.ChatID) === String(chat.ChatID) && x.Kind === 'upload' && x.Status !== 'Deleted'; });
     if (mine.some(function (x) { return x.Status === 'Reading'; })) return { result: 'error', error: 'It is being read right now. Try again in a minute.' };
     var now = piNowIso_();
@@ -838,7 +851,7 @@ function piProcessOne_(sh, m) {
   var jos = piParseJos_(m.JOs);
   var ids = String(m.PictureIDs).split(',').filter(String).slice(0, 1);   // only the 1st picture is the payment screenshot
 
-  var chosenType = String(m.PaymentType || '') || 'G-Cash';     // old uploads (before the choice existed) were screenshots
+  var chosenType = String(m.PaymentType || '') || 'Auto';     // old uploads (before the choice existed) were screenshots
   if (!piNeedsScreenshot_(chosenType)) { piProcessNoPay_(sh, m, jos, chosenType); return; }
 
   // 1) read the payment screenshot
@@ -852,6 +865,10 @@ function piProcessOne_(sh, m) {
     reads.push(parsed);
   }
 
+  if (chosenType === 'Auto') {                  // older page: take the type from the screenshot
+    var rt = reads.length && reads[0].paymentType;
+    chosenType = rt === 'Other Online Banking' ? 'Other Online Banking' : 'G-Cash';
+  }
   // 2) unique payments by reference
   var payments = [], seen = {};
   reads.forEach(function (r) {
@@ -1153,7 +1170,7 @@ function piAssocTarget_(p, sess) {
   var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
   if (!m) return { error: 'Upload not found.' };
   var chat = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
-  if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
+  if (!chat || (String(chat.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
   if (m.Status !== 'Saved') return { error: 'Confirm and save this payment first.' };
   var pay = null; try { pay = (JSON.parse(m.Payments || '[]'))[0]; } catch (e) { /* ignore */ }
   if (!pay || !pay.ref || /^NOREF/i.test(pay.ref)) return { error: 'This payment has no reference number to attach.' };
