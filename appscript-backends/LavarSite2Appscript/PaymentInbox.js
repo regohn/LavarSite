@@ -70,6 +70,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
     if (action === 'inboxEdit') return piJson_(piEdit_(p, sess));
     if (action === 'inboxDeleteUpload') return piJson_(piDeleteUpload_(p, sess));
+    if (action === 'inboxDeletePicture') return piJson_(piDeletePicture_(p, sess));
     if (action === 'inboxDeleteChat') return piJson_(piDeleteChat_(p, sess));
     if (action === 'inboxChats') return piJson_(piChats_(p, sess));
     if (action === 'inboxMessages') return piJson_(piMessages_(p, sess));
@@ -509,6 +510,44 @@ function piFeed_(p, sess) {
 }
 
 /** Delete ONE upload that was never saved (Please confirm / Needs review / Could not read / Rejected / waiting), at any age. Owner or admin only. Soft delete: the row stays in the sheet with who/when in ReviewNote. */
+/** Removes one picture (p.slot, 0-based) from an upload that is not saved. The file stays in Drive; the sheet keeps a note of who removed it.
+ *  Removing the 1st picture of a G-Cash / Other Online upload makes the next picture the payment screenshot, so it is read again.
+ *  The last picture of a G-Cash / Other Online upload cannot be removed (delete the whole upload instead). */
+function piDeletePicture_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  PI_LOCK_HELD = true;
+  try {
+    var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var m = msgs.rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
+    if (!m || m.Status === 'Deleted') return { result: 'error', error: 'Upload not found.' };
+    var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+    var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+    if (!c || String(c.Status) === 'Deleted') return { result: 'error', error: 'Upload not found.' };
+    if (sess.userType !== 'admin' && String(c.StartedBy) !== String(sess.name)) return { result: 'error', error: 'Upload not found.' };
+    if (['ReadyToConfirm', 'NeedsReview', 'Failed', 'Rejected', 'Queued'].indexOf(String(m.Status)) < 0) return { result: 'error', error: 'This upload is ' + m.Status + ' and its pictures cannot be deleted here.' };
+    var ids = String(m.PictureIDs).split(',').filter(String);
+    var slot = parseInt(p.slot, 10);
+    if (isNaN(slot) || slot < 0 || slot >= ids.length) return { result: 'error', error: 'Picture not found.' };
+    var needs = piNeedsScreenshot_(String(m.PaymentType || 'Auto'));
+    if (needs && ids.length === 1) return { result: 'error', error: 'This is the payment screenshot. Delete the whole upload instead.' };
+    var gone = ids.splice(slot, 1)[0];
+    var now = piNowIso_();
+    var patch = { PictureIDs: ids.join(','), ReviewNote: (m.ReviewNote ? String(m.ReviewNote) + ' | ' : '') + 'Picture ' + (slot + 1) + ' (' + gone + ') deleted by ' + sess.name + ' at ' + now };
+    var requeue = needs && slot === 0;
+    if (requeue) { patch.Status = 'Queued'; patch.Attempts = 0; patch.LastError = ''; patch.AIRead = ''; patch.Flags = ''; patch.Payments = ''; patch.ConfirmedBy = ''; patch.ConfirmedAt = ''; patch.Customer = ''; }
+    piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, patch);
+    piAppendMsg_({ MsgID: piNewId_('S'), ChatID: c.ChatID, Time: now, Sender: 'System', Kind: 'system',
+      Text: sess.name + ' deleted picture ' + (slot + 1) + '.' + (requeue ? ' The next picture is now the payment screenshot. Reading it again…' : ''), JOs: m.JOs });
+    piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, requeue ? { LastActivity: now, Status: 'Queued', LastText: 'Picture deleted, reading again' } : { LastActivity: now });
+    if (requeue) piScheduleRun_(60);
+    return { result: 'success', requeued: requeue };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
+}
+
 function piDeleteUpload_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
