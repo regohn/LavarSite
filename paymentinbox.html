@@ -524,8 +524,10 @@ function postHtml(c, pend) {
   c.messages.forEach(m => {
     if (m.kind === "upload") {
       html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}${m.serviceType ? " · " + esc(m.serviceType) : ""}${m.paymentTypeLabel ? " · " + esc(m.paymentTypeLabel) : ""}</div>`;
+      const canDel = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1;
+      const delBtn = canDel ? `<div class="th"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>` : "";
       const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
-      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
+      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${delBtn}</div>`;
       if (m.note) html += `<div class="txt"><b>Comments:</b> ${esc(m.note)}</div>`;
       html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
       if (m.status === "ReadyToConfirm") {
@@ -534,7 +536,7 @@ function postHtml(c, pend) {
           <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
       if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
-      if (c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1) html += `<div style="margin-top:4px"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>`;
+      if (!(m.pictureIds && m.pictureIds.length) && delBtn) html += `<div class="thumbs">${delBtn}</div>`;
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
