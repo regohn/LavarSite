@@ -489,7 +489,7 @@ function piFeed_(p, sess) {
   return { result: 'success', now: now, me: sess.name, deleteMinutes: PI_DELETE_MINUTES, chats: out.slice(0, 200) };
 }
 
-/** Delete ONE unconfirmed upload ("Please confirm", nothing saved yet), at any age. Owner or admin only. Soft delete: the row stays in the sheet with who/when in ReviewNote. */
+/** Delete ONE upload that was never saved (Please confirm / Needs review / Could not read / Rejected / waiting), at any age. Owner or admin only. Soft delete: the row stays in the sheet with who/when in ReviewNote. */
 function piDeleteUpload_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -502,16 +502,16 @@ function piDeleteUpload_(p, sess) {
     var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
     if (!c || String(c.Status) === 'Deleted') return { result: 'error', error: 'Upload not found.' };
     if (sess.userType !== 'admin' && String(c.StartedBy) !== String(sess.name)) return { result: 'error', error: 'Upload not found.' };
-    if (m.Status !== 'ReadyToConfirm') return { result: 'error', error: 'Only an upload that is waiting for confirmation can be deleted. This one is ' + m.Status + '.' };
+    if (['ReadyToConfirm', 'NeedsReview', 'Failed', 'Rejected', 'Queued'].indexOf(String(m.Status)) < 0) return { result: 'error', error: 'This upload is ' + m.Status + ' and cannot be deleted here.' };
     var now = piNowIso_();
-    piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Deleted', ReviewNote: 'Deleted by ' + sess.name + ' at ' + now + ' (unconfirmed)' });
+    piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Deleted', ReviewNote: 'Deleted by ' + sess.name + ' at ' + now + ' (not saved)' });
     var live = msgs.rows.filter(function (x) { return String(x.ChatID) === String(c.ChatID) && x.Kind === 'upload' && x.Status !== 'Deleted' && String(x.MsgID) !== String(m.MsgID); });
     if (!live.length) {
       piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Deleted', DeletedAt: now, DeletedBy: sess.name });
     } else {
       piAppendMsg_({ MsgID: piNewId_('S'), ChatID: c.ChatID, Time: now, Sender: 'System', Kind: 'system',
-        Text: sess.name + ' deleted an unconfirmed upload.', JOs: m.JOs });
-      piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { LastActivity: now, LastText: 'Unconfirmed upload deleted' });
+        Text: sess.name + ' deleted an upload that was not saved.', JOs: m.JOs });
+      piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { LastActivity: now, LastText: 'Upload deleted' });
     }
     return { result: 'success' };
   } finally {
