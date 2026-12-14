@@ -239,7 +239,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-6";
+const PAGE_VERSION = "2026-12-14-7";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -284,6 +284,14 @@ function legacy(t) {      // old stored chat text written before the wording cha
   return String(t == null ? "" : t).replace(/Sir Will needs to look at this first/g, "Needs review first").replace(/flagged for Sir Will/g, "flagged for review")
     .replace(/Sir Will will review it/g, "It was sent for review").replace(/Sir Will rejected/g, "The admin rejected").replace(/Ask Sir Will/g, "Ask the admin")
     .replace(/Sent to Sir Will/g, "Sent for review").replace(/Sir Will/g, "the admin").replace(/A new "Payment Upload" row/g, "A new Delivery row");
+}
+// Short system messages ("Saved. ...", rejections) are shown on one line; the longer "I read:" / review results keep their lines.
+function oneLine(t) {
+  t = String(t == null ? "" : t).trim();
+  if (/^(I read:|Payment type:)/.test(t) || /Needs review first/.test(t)) return t;
+  const lines = t.split(/\n+/).map(x => x.trim()).filter(Boolean);
+  if (lines.length < 2) return t;
+  return lines[0] === "Saved." ? "Saved. " + lines.slice(1).join(" · ") : lines.join(" ");
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function newId() { return "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -551,7 +559,7 @@ function postHtml(c, pend) {
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
-      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(lastUp === "Saved" ? String(legacy(m.text)).replace(/\s*Is this correct\? Press Confirm to save it\./g, "").trim() : legacy(m.text))}</div></div>`;
+      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(oneLine(lastUp === "Saved" ? String(legacy(m.text)).replace(/\s*Is this correct\? Press Confirm to save it\./g, "").trim() : legacy(m.text)))}</div></div>`;
     }
   });
   pend.forEach(p => {
