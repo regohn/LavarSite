@@ -534,7 +534,7 @@ function piDeleteChat_(p, sess) {
   try {
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(p.chatId); })[0];
-    if (!c || String(c.StartedBy) !== String(sess.name) || String(c.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
+    if (!c || (String(c.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(c.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
     if (new Date().getTime() > piMs_(c.StartedAt) + PI_DELETE_MINUTES * 60000) {
       return { result: 'error', error: 'Delete is only available for ' + PI_DELETE_MINUTES + ' minutes after the chat is started.' };
     }
@@ -565,7 +565,7 @@ function piEdit_(p, sess) {
     if (!m) return { result: 'error', error: 'Upload not found.' };
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var chat = chats.rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
-    if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted' || String(m.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
+    if (!chat || (String(chat.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(chat.Status) === 'Deleted' || String(m.Status) === 'Deleted') return { result: 'error', error: 'Chat not found.' };
     var mine = msgs.rows.filter(function (x) { return String(x.ChatID) === String(chat.ChatID) && x.Kind === 'upload' && x.Status !== 'Deleted'; });
     if (mine.some(function (x) { return x.Status === 'Reading'; })) return { result: 'error', error: 'It is being read right now. Try again in a minute.' };
     var now = piNowIso_();
@@ -1153,7 +1153,7 @@ function piAssocTarget_(p, sess) {
   var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
   if (!m) return { error: 'Upload not found.' };
   var chat = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
-  if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
+  if (!chat || (String(chat.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
   if (m.Status !== 'Saved') return { error: 'Confirm and save this payment first.' };
   var pay = null; try { pay = (JSON.parse(m.Payments || '[]'))[0]; } catch (e) { /* ignore */ }
   if (!pay || !pay.ref || /^NOREF/i.test(pay.ref)) return { error: 'This payment has no reference number to attach.' };

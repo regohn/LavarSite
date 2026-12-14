@@ -139,8 +139,9 @@
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
-  .post.ro .actions, .post.ro .post-f, .post.ro .th button, .post.ro [data-assoc] { display: none !important; }
-  .post.ro button[data-rm] { display: inline-block !important; }
+  .post.ro .actions .btns, .post.ro [data-add] { display: none !important; }
+  .jod { padding: 4px 12px 2px 50px; font-size: 11px; color: var(--mut); }
+  .jod b { color: #333; }
   .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
@@ -479,18 +480,18 @@ function assocHtml(m) {
     <div class="btns"><button data-assocsave="${esc(m.msgId)}" ${picked.length && !a.saving ? "" : "disabled"}>${a.saving ? "Saving…" : "Attach selected"}</button><button class="ghost" data-assocx="${esc(m.msgId)}">Close</button></div></div>`;
 }
 async function assocOpen(msgId) {
-  assoc[msgId] = { loading: true, picked: new Set() }; renderFeed();
+  assoc[msgId] = { loading: true, picked: new Set() }; rerender();
   const r = await api("inboxAssocList", { uploadId: msgId }).catch(() => null);
   if (r && r.result === "success") assoc[msgId] = { data: r, picked: new Set() };
   else assoc[msgId] = { err: (r && r.error) || "No connection. Try again.", picked: new Set() };
-  renderFeed();
+  rerender();
 }
 async function assocSave(msgId) {
   const a = assoc[msgId]; if (!a || !a.data || !a.picked.size) return;
-  a.saving = true; renderFeed();
+  a.saving = true; rerender();
   const r = await api("inboxAssocSave", { uploadId: msgId, jos: Array.from(a.picked).join(" ") }).catch(() => null);
-  if (r && r.result === "success") { delete assoc[msgId]; toast("Attached to JO " + (r.attached || []).join(", ") + (r.error ? ". Some failed: " + r.error : "."), 7000); loadFeed(); }
-  else { a.saving = false; toast((r && r.error) || "Could not attach. Try again.", 8000); renderFeed(); }
+  if (r && r.result === "success") { delete assoc[msgId]; toast("Attached to JO " + (r.attached || []).join(", ") + (r.error ? ". Some failed: " + r.error : "."), 7000); reloadAll(); }
+  else { a.saving = false; toast((r && r.error) || "Could not attach. Try again.", 8000); rerender(); }
 }
 
 function postHtml(c, pend) {
@@ -500,6 +501,9 @@ function postHtml(c, pend) {
   let html = `<div class="post-h"><div class="avatar">${esc(initial)}</div><div class="who"><b>${esc(cust || ("JO " + String(c.jos).replace(/,/g, ", ")))}</b>
     <small>${cust ? "JO " + esc(String(c.jos).replace(/,/g, ", ")) + " · " : ""}${esc(fmtTime(c.startedAt || c.lastActivity))}</small></div>
     <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc((legacy((c.messages.filter(m => m.kind === "system").pop() || {}).text || "")).replace(/\n/g, " "))}</div><div class="post-b">`;
+  { const ups = c.messages.filter(m => m.kind === "upload" && m.status !== "Deleted"), uniq = a => Array.from(new Set(a.filter(Boolean)));
+    const sv = uniq(ups.map(m => m.serviceType)), pt = uniq(ups.map(m => m.paymentTypeLabel)), cm = uniq(ups.map(m => m.note));
+    if (ups.length) html += `<div class="jod"><b>Service type:</b> ${esc(sv.join(", ") || "-")} · <b>Payment type:</b> ${esc(pt.join(", ") || "-")}${cm.length ? ` · <b>Comments:</b> ${esc(cm.join(" | "))}` : ""}</div>`; }
   let reading = false;
   c.messages.forEach(m => {
     if (m.kind === "upload") {
@@ -540,6 +544,26 @@ function postHtml(c, pend) {
   return html;
 }
 
+function wireActions(box) {
+  box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
+  box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
+  box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
+  box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
+  box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
+  box.querySelectorAll("[data-rm]").forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUpload(b.dataset.rm, b); });
+  box.querySelectorAll("[data-assoc]").forEach(b => b.onclick = () => assocOpen(b.dataset.assoc));
+  box.querySelectorAll("[data-assocx]").forEach(b => b.onclick = () => { delete assoc[b.dataset.assocx]; rerender(); });
+  box.querySelectorAll("[data-assocsave]").forEach(b => b.onclick = () => assocSave(b.dataset.assocsave));
+  box.querySelectorAll("[data-assocpick]").forEach(b => b.onchange = () => { const [id, jo] = b.dataset.assocpick.split("|"); const a = assoc[id]; if (!a) return; if (b.checked) a.picked.add(jo); else a.picked.delete(jo); rerender(); });
+  box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
+}
+function rerender() { if (masterOn) renderMaster(); else renderFeed(); }
+async function reloadAll() {
+  if (!masterOn) return loadFeed();
+  await loadMaster();
+  for (const id of Array.from(mOpen)) { const x = masterRows.filter(r => r.msgId === id)[0]; if (!x) continue; const r = await api("inboxFeed", { chatId: x.chatId }).catch(() => null); if (r && r.result === "success" && r.chats.length) mChat[x.chatId] = r.chats[0]; }
+  renderMaster();
+}
 async function renderFeed() {
   const box = $("feed");
   const pending = await db.all();
@@ -579,17 +603,7 @@ async function renderFeed() {
     box.appendChild(el);
   });
   $("feedEmpty").classList.toggle("hidden", shown.length > 0); $("feedEmpty").innerHTML = q ? "No chats match that." : "No uploads yet.<br>Type a JO# below and add a screenshot.";
-  box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
-  box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
-  box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
-  box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
-  box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
-  box.querySelectorAll("[data-rm]").forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUpload(b.dataset.rm, b); });
-  box.querySelectorAll("[data-assoc]").forEach(b => b.onclick = () => assocOpen(b.dataset.assoc));
-  box.querySelectorAll("[data-assocx]").forEach(b => b.onclick = () => { delete assoc[b.dataset.assocx]; renderFeed(); });
-  box.querySelectorAll("[data-assocsave]").forEach(b => b.onclick = () => assocSave(b.dataset.assocsave));
-  box.querySelectorAll("[data-assocpick]").forEach(b => b.onchange = () => { const [id, jo] = b.dataset.assocpick.split("|"); const a = assoc[id]; if (!a) return; if (b.checked) a.picked.add(jo); else a.picked.delete(jo); renderFeed(); });
-  box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
+  wireActions(box);
   $("feedView").scrollTop = scTop;
   lazyPictures();
   $("groupSeg").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.g === groupMode));
@@ -659,7 +673,7 @@ function renderMaster() {
   });
   $("mBody").innerHTML = html;
   $("mBody").querySelectorAll(".mgrp").forEach(tr => tr.onclick = () => { const c = mCollapsed(); if (c.has(tr.dataset.g)) c.delete(tr.dataset.g); else c.add(tr.dataset.g); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); });
-  $("mBody").querySelectorAll("[data-rm]").forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUpload(b.dataset.rm, b); });
+  wireActions($("mBody"));
   $("mBody").querySelectorAll(".mrow").forEach(tr => tr.onclick = () => toggleMasterRow(tr.dataset.m));
   lazyPictures();
 }
@@ -694,19 +708,19 @@ async function deleteUpload(uploadId, btn) {
   const r = await api("inboxDeleteUpload", { uploadId }).catch(() => ({ result: "error", error: "No connection. Please try again." }));
   if (r.result !== "success") toast(r.error || "Could not delete.", 7000); else toast("Upload deleted.");
   btn.disabled = false;
-  if (masterOn) loadMaster(); else loadFeed();
+  reloadAll();
 }
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
   const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
   if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
-  btn.disabled = false; loadFeed();
+  btn.disabled = false; reloadAll();
 }
 let editTarget = null;
 async function editCall(fields, okMsg) {
   const r = await api("inboxEdit", fields).catch(() => ({ result: "error", error: "No connection. Please try again." }));
   if (r.result !== "success") toast(r.error || "Could not change it.", 8000); else { toast(okMsg); api("inboxKick").catch(() => {}); }
-  loadFeed();
+  reloadAll();
 }
 async function changeJo(parts) {
   const v = prompt("Correct JO# for this chat (it will be checked again):", String(parts[2]).replace(/,/g, " "));
@@ -725,7 +739,7 @@ async function deleteChat(chatId, btn) {
   btn.disabled = true;
   const r = await api("inboxDeleteChat", { chatId }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
   if (r.result !== "success") toast(r.error || "Could not delete.", 7000); else toast("Chat deleted.");
-  btn.disabled = false; loadFeed();
+  btn.disabled = false; reloadAll();
 }
 
 async function lazyPictures() {
