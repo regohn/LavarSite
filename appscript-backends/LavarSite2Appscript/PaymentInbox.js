@@ -71,6 +71,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
     if (action === 'inboxEdit') return piJson_(piEdit_(p, sess));
     if (action === 'inboxDeleteUpload') return piJson_(piDeleteUpload_(p, sess));
+    if (action === 'inboxCounts') return piJson_(piCounts_(sess));
     if (action === 'inboxMasterHistory') return piJson_(piMasterHistory_(p, sess));
     if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
     if (action === 'inboxDeletePicture') return piJson_(piDeletePicture_(p, sess));
@@ -534,6 +535,21 @@ function piFeed_(p, sess) {
 /** Removes one picture (p.slot, 0-based) from an upload that is not saved. The file stays in Drive; the sheet keeps a note of who removed it.
  *  Removing the 1st picture of a G-Cash / Other Online upload makes the next picture the payment screenshot, so it is read again.
  *  The last picture of a G-Cash / Other Online upload cannot be removed (delete the whole upload instead). */
+/** How many uploads are not saved yet, by status: the staff member's own, or everybody's for an admin. */
+function piCounts_(sess) {
+  var chats = {};
+  piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
+  var counts = {};
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status === 'Saved' || m.Status === 'Deleted') return;
+    var c = chats[String(m.ChatID)];
+    if (!c || String(c.Status) === 'Deleted') return;
+    if (sess.userType !== 'admin' && String(c.StartedBy) !== String(sess.name)) return;
+    counts[m.Status] = (counts[m.Status] || 0) + 1;
+  });
+  return { result: 'success', counts: counts, scope: sess.userType === 'admin' ? 'all' : 'mine' };
+}
+
 /** Admin, read only: the newest rows of the Delivery tab that were NOT created or updated by this chat tool (Tool Name is not "Delivery Upload Tool"). */
 function piMasterHistory_(p, sess) {
   if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
