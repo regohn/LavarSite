@@ -122,6 +122,10 @@
   .svc { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 2px 0 6px; }
   .svc label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
   .svc.bad { outline: 2px solid var(--bad); border-radius: 6px; padding: 3px 6px; }
+  .mgrp td { background: #dfe7ee; font-weight: 600; cursor: pointer; user-select: none; }
+  .mgrp .cnt { float: right; font-weight: 400; color: var(--mut); }
+  .mrow { cursor: pointer; } .mrow:hover td, .mrow.open td { background: #f3f8f4; }
+  .mdet > td { padding: 4px 6px 10px; background: #f3f6f9; }
   .adminchat { align-items: flex-start; overflow-y: auto; padding: 14px 8px; }
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
@@ -175,12 +179,13 @@
     <div class="mbar">
       <select id="mStaff"><option value="">All staff</option></select>
       <select id="mStatus"><option value="">All statuses</option></select>
+      <div class="seg" id="mSeg"><button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
     <table class="mtable">
-      <colgroup><col style="width:15%"><col style="width:13%"><col style="width:9%"><col style="width:16%"><col style="width:14%"><col style="width:10%"><col style="width:13%"><col style="width:10%"></colgroup>
-      <thead><tr><th>When</th><th>Uploaded by</th><th>JO#</th><th>Customer</th><th>Ref #</th><th class="num">Amount</th><th>Status</th><th>Pic</th></tr></thead>
+      <colgroup><col style="width:16%"><col style="width:15%"><col style="width:10%"><col style="width:18%"><col style="width:16%"><col style="width:11%"><col style="width:14%"></colgroup>
+      <thead><tr><th>When</th><th>Uploaded by</th><th>JO#</th><th>Customer</th><th>Ref #</th><th class="num">Amount</th><th>Status</th></tr></thead>
       <tbody id="mBody"></tbody>
     </table>
     <div id="mEmpty" class="empty hidden">No uploads match.</div>
@@ -549,6 +554,8 @@ async function loadMaster() {
   st.value = cs;
   renderMaster();
 }
+const mOpen = new Set(), mChat = {};     // upload lines opened inline (msgId) and their chats
+function mCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("pi_mcollapsed") || "[]")); } catch (e) { return new Set(); } }
 function renderMaster() {
   const who = $("mStaff").value, stat = $("mStatus").value, q = ($("mFilter").value || "").trim().toLowerCase();
   const rows = masterRows.filter(x => (!who || x.uploader === who) && (!stat || x.status === stat) &&
@@ -556,28 +563,39 @@ function renderMaster() {
   $("mCount").textContent = rows.length + " of " + masterRows.length;
   if (masterDiag) $("mEmpty").textContent = "No uploads match. (Sheet has " + masterDiag.uploads + " uploads in " + masterDiag.chats + " chats; " + masterDiag.deleted + " deleted, " + masterDiag.noChat + " without a chat.)";
   $("mEmpty").classList.toggle("hidden", rows.length > 0);
-  $("mBody").innerHTML = rows.map(x => `<tr><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span>${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
-    <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
-    <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
-    <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td>
-    <td><button class="ghost small" data-mc="${esc(x.chatId)}">View</button></td></tr>`).join("");
-  $("mBody").querySelectorAll("[data-mc]").forEach(b => b.onclick = () => openAdminChat(b.dataset.mc, b));
-}
-// Admin: opens one chat exactly as its staff member sees it (every upload, screenshot, result), read only.
-async function openAdminChat(chatId, btn) {
-  btn.disabled = true;
-  const r = await api("inboxFeed", { chatId }).catch(() => null);
-  btn.disabled = false;
-  if (!r || r.result !== "success" || !r.chats.length) { toast((r && r.error) || "Could not open it. Try again."); return; }
-  skew = (r.now || Date.now()) - Date.now();
-  const c = r.chats[0];
-  const d = document.createElement("div"); d.className = "lightbox adminchat";
-  d.innerHTML = `<div class="adminbox"><div class="adminhead"><b>${esc(c.startedBy)}'s upload</b> · read only <button class="ghost small" id="acClose">Close</button></div><div class="post ro"></div></div>`;
-  d.querySelector(".post").innerHTML = postHtml(c, []);
-  d.onclick = (e) => { if (e.target === d) d.remove(); };
-  d.querySelector("#acClose").onclick = () => d.remove();
-  document.body.appendChild(d);
+  $("mSeg").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.g === groupMode));
+  const groups = {}, order = [];
+  rows.forEach(x => { const g = groupOf(x.time, groupMode); if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); } groups[g.key].items.push(x); });
+  order.sort((a, b) => (groups[a].g.sort < groups[b].g.sort ? 1 : -1));
+  const closed = mCollapsed();
+  let html = "";
+  order.forEach(k => {
+    const grp = groups[k], shut = closed.has(k) && !q;
+    html += `<tr class="mgrp" data-g="${esc(k)}"><td colspan="7"><span class="arrow">${shut ? "▸" : "▾"}</span> ${esc(grp.g.label)} <span class="cnt">${grp.items.length} upload${grp.items.length === 1 ? "" : "s"}</span></td></tr>`;
+    if (shut) return;
+    grp.items.forEach(x => {
+      const open = mOpen.has(x.msgId);
+      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span>${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
+        <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
+        <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
+        <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td></tr>`;
+      if (open) html += `<tr class="mdet"><td colspan="7"><div class="post ro" data-d="${esc(x.chatId)}">${mChat[x.chatId] ? postHtml(mChat[x.chatId], []) : "Loading…"}</div></td></tr>`;
+    });
+  });
+  $("mBody").innerHTML = html;
+  $("mBody").querySelectorAll(".mgrp").forEach(tr => tr.onclick = () => { const c = mCollapsed(); if (c.has(tr.dataset.g)) c.delete(tr.dataset.g); else c.add(tr.dataset.g); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); });
+  $("mBody").querySelectorAll(".mrow").forEach(tr => tr.onclick = () => toggleMasterRow(tr.dataset.m));
   lazyPictures();
+}
+// Click a line: its chat opens right under it, the way the staff member sees it (read only). Click again to close.
+async function toggleMasterRow(msgId) {
+  if (mOpen.has(msgId)) { mOpen.delete(msgId); renderMaster(); return; }
+  mOpen.add(msgId); renderMaster();
+  const x = masterRows.filter(r => r.msgId === msgId)[0]; if (!x) return;
+  const r = await api("inboxFeed", { chatId: x.chatId }).catch(() => null);
+  if (r && r.result === "success" && r.chats.length) { skew = (r.now || Date.now()) - Date.now(); mChat[x.chatId] = r.chats[0]; }
+  else { mOpen.delete(msgId); toast((r && r.error) || "Could not open it. Try again."); }
+  renderMaster();
 }
 function toggleMaster() {
   masterOn = !masterOn;
@@ -587,6 +605,7 @@ function toggleMaster() {
 }
 $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
+$("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
 
 async function confirmUpload(uploadId, decision, btn, note) {
