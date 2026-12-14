@@ -70,6 +70,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
     if (action === 'inboxEdit') return piJson_(piEdit_(p, sess));
     if (action === 'inboxDeleteUpload') return piJson_(piDeleteUpload_(p, sess));
+    if (action === 'inboxMasterHistory') return piJson_(piMasterHistory_(p, sess));
     if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
     if (action === 'inboxDeletePicture') return piJson_(piDeletePicture_(p, sess));
     if (action === 'inboxDeleteChat') return piJson_(piDeleteChat_(p, sess));
@@ -514,6 +515,36 @@ function piFeed_(p, sess) {
 /** Removes one picture (p.slot, 0-based) from an upload that is not saved. The file stays in Drive; the sheet keeps a note of who removed it.
  *  Removing the 1st picture of a G-Cash / Other Online upload makes the next picture the payment screenshot, so it is read again.
  *  The last picture of a G-Cash / Other Online upload cannot be removed (delete the whole upload instead). */
+/** Admin, read only: the newest rows of the Delivery tab that were NOT created or updated by this chat tool (Tool Name is not "Delivery Upload Tool"). */
+function piMasterHistory_(p, sess) {
+  if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  var LIMIT = 1500;
+  var id = PropertiesService.getScriptProperties().getProperty('key');
+  var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
+  var ix = function (n) { return hdr.indexOf(n); };
+  var jorIdx = ix('jor'); if (jorIdx < 0) jorIdx = 0;
+  var L = function (i) { return piColLetter_(i + 1); };
+  var colLen = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + L(jorIdx) + '2:' + L(jorIdx)).values || []).length;
+  var lastRow = colLen + 1;
+  var firstRow = Math.max(2, lastRow - LIMIT + 1);
+  if (lastRow < 2) return { result: 'success', rows: [], total: 0 };
+  var vals = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!A' + firstRow + ':' + L(hdr.length - 1) + lastRow).values || [];
+  var rows = [];
+  vals.forEach(function (r, k) {
+    var at = function (n) { var i = ix(n); return i > -1 && r[i] !== undefined ? String(r[i]).trim() : ''; };
+    var jo = at('jor');
+    if (!jo) return;
+    if (at('toolname') === PI_TOOL_NAME) return;                  // already listed as a chat upload
+    var d = new Date(at('timestamp')), time = isNaN(d.getTime()) ? '' : piIso_(d);
+    var amt = parseFloat(String(at('gcashtransamount')).replace(/[^0-9.\-]/g, ''));
+    rows.push({ msgId: 'H' + (firstRow + k), time: time, timeText: at('timestamp'), uploader: at('deliverystaff'), userType: 'staff', jos: jo,
+      customer: at('customername'), ref: at('gcashinfo'), amount: isNaN(amt) ? null : amt, paymentType: at('paymenttype'),
+      paymentTypeLabel: piPayLabel_(at('paymenttype')), serviceType: at('servicetype'), status: 'History', confirmedBy: '', note: at('comments'),
+      pictures: [at('media'), at('media2'), at('media3')].filter(function (u) { return /^https?:\/\//.test(u); }), hist: true });
+  });
+  return { result: 'success', rows: rows.reverse(), total: colLen, shown: vals.length };
+}
+
 /** The admin adds a comment to any upload (also a saved one). Comments are kept on the upload row with who and when. */
 function piAdminComment_(p, sess) {
   if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
