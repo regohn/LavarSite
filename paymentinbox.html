@@ -217,14 +217,12 @@
     <div class="files" id="fileStrip"></div>
     <div class="svc" id="svcBox"><b>Service type *</b>
       <label><input type="radio" name="svc" value="Delivery"> Delivery</label>
-      <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label>
-      <label class="none"><input type="radio" name="svc" value="" checked> None</label></div>
+      <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label></div>
     <div class="svc" id="payBox"><b>Payment type *</b>
       <label><input type="radio" name="pay" value="Cash"> Cash</label>
       <label><input type="radio" name="pay" value="G-Cash"> G-Cash</label>
       <label><input type="radio" name="pay" value="Unpaid"> Unpaid</label>
-      <label><input type="radio" name="pay" value="Other Online Payment"> Other Online Payment</label>
-      <label class="none"><input type="radio" name="pay" value="" checked> None</label></div>
+      <label><input type="radio" name="pay" value="Other Online Payment"> Other Online Payment</label></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
     <div id="joInfo" class="joinfo"></div>
     <div class="line">
@@ -241,7 +239,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-8";
+const PAGE_VERSION = "2026-12-14-9";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -911,8 +909,7 @@ async function send() {
     customer: customerFor(jos), serviceType, paymentType, files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
   composerFiles = []; renderStrip(); $("noteInput").value = ""; $("joInput").value = ""; renderJoInfo();
-  document.querySelector('input[name="svc"][value=""]').checked = true;          // back to None: pick it again for the next upload
-  document.querySelector('input[name="pay"][value=""]').checked = true;
+  document.querySelectorAll('input[name="svc"],input[name="pay"]').forEach(r => r.checked = false);          // back to None: pick it again for the next upload
   await renderFeed();                          // the post shows up at once, like a chat app
   $("feedView").scrollTop = 0;
   updateBanner();
