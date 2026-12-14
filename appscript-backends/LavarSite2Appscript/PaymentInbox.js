@@ -824,13 +824,15 @@ function piProcessOne_(sh, m) {
   // 4) checks
   if (jos.length > 1 && payments.length > 1) review.push('Several JOs and several different references in one upload. Please upload them one JO at a time.');
 
-  payments.forEach(function (pay) {
-    var dup = piDupCheck_(pay.ref);
+  // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
+  for (var di = 0; di < payments.length; di++) {
+    var dup = piDupCheck_(payments[di].ref);
     if (dup) {
-      flags.push({ type: 'DuplicateRef', text: 'DUPLICATE_REF: ' + pay.ref + ' already used on JO ' + dup.jor });
-      review.push('Ref ' + pay.ref + ' is already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') + '. It was not saved and is flagged.');
+      piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
+        '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
+      return;
     }
-  });
+  }
 
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
   var joTotal = joInfo.reduce(function (s, x) { return s + (x.amount || 0); }, 0);
@@ -849,10 +851,6 @@ function piProcessOne_(sh, m) {
     if (!pay.transactionDate) return;
     var d = new Date(String(pay.transactionDate).replace(' ', 'T'));
     if (isNaN(d.getTime())) return;
-    if (created && created.getTime() - d.getTime() > PI_DATE_GRACE_MS) {
-      flags.push({ type: 'DateBeforeJO', text: 'DATE_BEFORE_JO: Scanned ' + pay.transactionDate + ' vs JO Created ' + Utilities.formatDate(created, 'Asia/Manila', 'yyyy-MM-dd HH:mm') });
-      review.push('Payment date ' + pay.transactionDate + ' is earlier than the JO was created.');
-    }
     var daysAgo = Math.floor((new Date().getTime() - d.getTime()) / 86400000);
     if (daysAgo >= PI_OLD_RECEIPT_DAYS) {
       flags.push({ type: 'OldReceipt', text: 'OLD_RECEIPT: Scanned ' + pay.transactionDate + ' (' + daysAgo + ' days ago)' });
@@ -1047,7 +1045,7 @@ function piSave_(sh, m, who, viaReview) {
   if (!viaReview) {
     for (var i = 0; i < payments.length; i++) {
       var dup = piDupCheck_(payments[i].ref);
-      if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Sent to Sir Will to review.', review: true };
+      if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
     }
   }
   var fileIds = String(m.PictureIDs).split(',').filter(String);
@@ -1092,7 +1090,7 @@ function piConfirm_(p, sess) {
 
     var res = piSave_(rows.sheet, m, sess.name, false);
     if (!res.ok) {
-      if (res.review) piFinish_(rows.sheet, m, 'NeedsReview', res.text, {});
+      if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
       return { result: 'error', error: res.text };
     }
     piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
