@@ -29,7 +29,7 @@ var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'L
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
-  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType', 'FileHash'];
+  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType', 'FileHash', 'AdminComments'];
 var PI_SERVICE_TYPES = ['Delivery', 'In-Shop Pickup'];   // same values delivery.html writes; chosen per upload
 // Payment type chosen on every upload. Label shown on the page -> value written to the Delivery tab (same values delivery.html uses).
 var PI_PAY_TYPES = { 'Cash': 'Cash', 'G-Cash': 'G-Cash', 'Unpaid': 'Unpaid', 'Other Online Payment': 'Other Online Banking' };
@@ -70,6 +70,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
     if (action === 'inboxEdit') return piJson_(piEdit_(p, sess));
     if (action === 'inboxDeleteUpload') return piJson_(piDeleteUpload_(p, sess));
+    if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
     if (action === 'inboxDeletePicture') return piJson_(piDeletePicture_(p, sess));
     if (action === 'inboxDeleteChat') return piJson_(piDeleteChat_(p, sess));
     if (action === 'inboxChats') return piJson_(piChats_(p, sess));
@@ -462,7 +463,7 @@ function piMsgOut_(m) {
   return { msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), sender: m.Sender, kind: m.Kind, text: m.Text,
     jos: String(m.JOs), note: m.Note, pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [],
     status: m.Status, error: m.LastError, payments: payments, flags: flags,
-    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote, serviceType: String(m.ServiceType || ''), paymentType: String(m.PaymentType || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || '')) };
+    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote, serviceType: String(m.ServiceType || ''), paymentType: String(m.PaymentType || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || '')), adminComments: String(m.AdminComments || '') };
 }
 
 function piMessages_(p, sess) {
@@ -513,6 +514,28 @@ function piFeed_(p, sess) {
 /** Removes one picture (p.slot, 0-based) from an upload that is not saved. The file stays in Drive; the sheet keeps a note of who removed it.
  *  Removing the 1st picture of a G-Cash / Other Online upload makes the next picture the payment screenshot, so it is read again.
  *  The last picture of a G-Cash / Other Online upload cannot be removed (delete the whole upload instead). */
+/** The admin adds a comment to any upload (also a saved one). Comments are kept on the upload row with who and when. */
+function piAdminComment_(p, sess) {
+  if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  var text = String(p.text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  if (!text) return { result: 'error', error: 'Type a comment first.' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  PI_LOCK_HELD = true;
+  try {
+    var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var m = msgs.rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
+    if (!m || m.Status === 'Deleted') return { result: 'error', error: 'Upload not found.' };
+    var line = sess.name + ' (' + Utilities.formatDate(new Date(), 'Asia/Manila', 'MM/dd/yyyy h:mm a') + '): ' + text;
+    var all = (m.AdminComments ? String(m.AdminComments) + '\n' : '') + line;
+    piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { AdminComments: all });
+    return { result: 'success', adminComments: all };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
+}
+
 function piDeletePicture_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);

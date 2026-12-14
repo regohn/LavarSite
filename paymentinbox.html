@@ -237,7 +237,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-3";
+const PAGE_VERSION = "2026-12-14-4";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -525,7 +525,7 @@ function postHtml(c, pend) {
   { const ups = c.messages.filter(m => m.kind === "upload" && m.status !== "Deleted"), uniq = a => Array.from(new Set(a.filter(Boolean)));
     const sv = uniq(ups.map(m => m.serviceType)), pt = uniq(ups.map(m => m.paymentTypeLabel)), cm = uniq(ups.map(m => m.note));
     if (ups.length) html += `<div class="jod"><b>Service type:</b> ${esc(sv.join(", ") || "-")} · <b>Payment type:</b> ${esc(pt.join(", ") || "-")}${cm.length ? ` · <b>Comments:</b> ${esc(cm.join(" | "))}` : ""}</div>`; }
-  let reading = false;
+  let reading = false, lastUp = "";
   c.messages.forEach(m => {
     if (m.kind === "upload") {
       html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}${m.serviceType ? " · " + esc(m.serviceType) : ""}${m.paymentTypeLabel ? " · " + esc(m.paymentTypeLabel) : ""}</div>`;
@@ -534,7 +534,10 @@ function postHtml(c, pend) {
       const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
       if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="thw"><div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>${canDel ? `<button class="pdel" data-pdel="${esc(m.msgId)}|${i}|${m.pictureIds.length}|${needsShot ? 1 : 0}" title="Delete this picture">🗑</button>` : ""}</div>`).join("")}</div>`;
       if (m.note) html += `<div class="txt"><b>Comments:</b> ${esc(m.note)}</div>`;
-      html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
+      if (m.adminComments) html += `<div class="txt" style="white-space:pre-wrap"><b>Admin comments:</b> ${esc(m.adminComments)}</div>`;
+      if (session && session.userType === "admin" && c.chatId) html += `<div class="acm" style="margin-top:4px;display:flex;gap:4px"><input type="text" class="acin" data-acin="${esc(m.msgId)}" placeholder="Admin comment…" maxlength="500" style="flex:1;min-width:0;font-size:12px;padding:4px 6px"><button class="ghost small" data-acsave="${esc(m.msgId)}">Add comment</button></div>`;
+      if (m.status !== "Saved") html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
+      lastUp = m.status;
       if (m.status === "ReadyToConfirm") {
         const p = (m.payments || [])[0];
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? (p.noPay ? `<div>${esc(m.paymentTypeLabel || p.paymentType)}</div>` : `<div>${esc(m.paymentTypeLabel || p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>`) : ""}
@@ -545,7 +548,7 @@ function postHtml(c, pend) {
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
-      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(legacy(m.text))}</div></div>`;
+      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(lastUp === "Saved" ? String(legacy(m.text)).replace(/\s*Is this correct\? Press Confirm to save it\./g, "").trim() : legacy(m.text))}</div></div>`;
     }
   });
   pend.forEach(p => {
@@ -567,7 +570,16 @@ function postHtml(c, pend) {
   return html;
 }
 
+async function adminComment(id, box) {
+  const inp = box.querySelector('[data-acin="' + id + '"]'); const text = inp ? inp.value.trim() : "";
+  if (!text) { toast("Type a comment first."); return; }
+  const r = await api("inboxAdminComment", { uploadId: id, text }).catch(() => ({ result: "error", error: "No connection. Please try again." }));
+  if (r.result !== "success") { toast(r.error || "Could not save the comment.", 7000); return; }
+  toast("Comment added."); reloadAll();
+}
 function wireActions(box) {
+  box.querySelectorAll("[data-acsave]").forEach(b => b.onclick = (e) => { e.stopPropagation(); adminComment(b.dataset.acsave, box); });
+  box.querySelectorAll("[data-acin]").forEach(b => { b.onclick = (e) => e.stopPropagation(); b.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") adminComment(b.dataset.acin, box); }; });
   box.querySelectorAll("[data-prm]").forEach(b => b.onclick = async () => { await db.del(b.dataset.prm); updateBanner(); renderFeed(); });
   box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
   box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
