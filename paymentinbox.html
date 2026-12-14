@@ -180,6 +180,7 @@
       <select id="mStaff"><option value="">All staff</option></select>
       <select id="mStatus"><option value="">All statuses</option></select>
       <div class="seg" id="mSeg"><button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
+      <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
@@ -589,6 +590,7 @@ async function loadMaster() {
   st.value = cs;
   renderMaster();
 }
+let mKeys = [];
 const mOpen = new Set(), mChat = {};     // upload lines opened inline (msgId) and their chats
 function mCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("pi_mcollapsed") || "[]")); } catch (e) { return new Set(); } }
 function renderMaster() {
@@ -602,6 +604,7 @@ function renderMaster() {
   const groups = {}, order = [];
   rows.forEach(x => { const g = groupOf(x.time, groupMode); if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); } groups[g.key].items.push(x); });
   order.sort((a, b) => (groups[a].g.sort < groups[b].g.sort ? 1 : -1));
+  mKeys = order.slice();
   const closed = mCollapsed();
   let html = "";
   order.forEach(k => {
@@ -642,6 +645,8 @@ $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
 $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
+$("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
+$("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };
 
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
