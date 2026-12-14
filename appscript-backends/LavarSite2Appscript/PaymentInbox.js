@@ -1406,7 +1406,7 @@ function piAssocPreTarget_(p, sess) {
   var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
   if (!m) return { error: 'Upload not found.' };
   var chat = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
-  if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
+  if (!chat || (String(chat.StartedBy) !== String(sess.name) && sess.userType !== 'admin') || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
   if (['ReadyToConfirm', 'NeedsReview'].indexOf(String(m.Status)) < 0) return { error: 'JOs can be associated only while the upload is waiting to be confirmed.' };
   var pay = null; try { pay = (JSON.parse(m.Payments || '[]'))[0]; } catch (e) { /* ignore */ }
   if (!pay || pay.noPay) return { error: 'This upload has no payment amount to cover.' };

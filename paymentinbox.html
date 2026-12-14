@@ -147,8 +147,7 @@
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
-  .post.ro .actions .btns, .post.ro [data-add], .post.ro [data-apre] { display: none !important; }
-  .post.ro .actions [data-apresave], .post.ro .actions [data-aprepick] { display: none !important; }
+  .post.ro .actions .btns:not(.apb), .post.ro [data-add] { display: none !important; }
   .jod { padding: 4px 12px 2px 50px; font-size: 11px; color: var(--mut); }
   .jod b { color: #333; }
   .post.ro .post-b { padding-left: 12px; }
@@ -244,7 +243,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-15";
+const PAGE_VERSION = "2026-12-14-16";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -568,7 +567,7 @@ function apreHtml(m, c) {
   return `<div class="actions"><b>Associate JOs of ${esc(d.customer)} with this payment</b>
     <div class="hint" style="text-align:left">Payment ₱${Number(d.scanned).toFixed(2)} · this JO ₱${Number(d.joAmount || 0).toFixed(2)} · ticked ₱${tot.toFixed(2)} · total ₱${cover.toFixed(2)} → ${diffTxt}</div>
     ${d.items.length ? d.items.map(i => `<label style="display:flex;gap:6px;align-items:center;margin:3px 0;${i.blocked ? "opacity:.55" : ""}"><input type="checkbox" data-aprepick="${esc(m.msgId)}|${esc(i.jor)}" ${a.picked.has(i.jor) ? "checked" : ""} ${i.blocked ? "disabled" : ""}> JO ${esc(i.jor)} · ₱${Number(num(i.totalAmount)).toFixed(2)}${i.date ? " · " + esc(i.date) : ""}${i.blocked ? ` · <i>${esc(i.blocked)}</i>` : ""}</label>`).join("") : '<div class="hint" style="text-align:left">No other unpaid JOs for this customer.</div>'}
-    <div class="btns"><button data-apresave="${esc(m.msgId)}" ${a.saving ? "disabled" : ""}>${a.saving ? "Saving…" : "Save and check again"}</button><button class="ghost" data-aprex="${esc(m.msgId)}">Close</button></div></div>`;
+    <div class="btns apb"><button data-apresave="${esc(m.msgId)}" ${a.saving ? "disabled" : ""}>${a.saving ? "Saving…" : "Save and check again"}</button><button class="ghost" data-aprex="${esc(m.msgId)}">Close</button></div></div>`;
 }
 async function apreOpen(msgId) {
   apre[msgId] = { loading: true, picked: new Set() }; rerender();
