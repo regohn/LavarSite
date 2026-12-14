@@ -195,10 +195,15 @@ function piMaster_(p, sess) {
   var chats = {};
   piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
   var rows = [];
+  var diag = { msgRows: 0, uploads: 0, noChat: 0, deleted: 0, chats: Object.keys(chats).length };
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
-    if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
+    diag.msgRows++;
+    if (m.Kind !== 'upload') return;
+    diag.uploads++;
+    if (m.Status === 'Deleted') { diag.deleted++; return; }
     var c = chats[String(m.ChatID)];
-    if (!c || String(c.Status) === 'Deleted') return;
+    if (!c) { diag.noChat++; return; }
+    if (String(c.Status) === 'Deleted') { diag.deleted++; return; }
     var pay = null;
     try { var arr = m.Payments ? JSON.parse(m.Payments) : []; pay = arr[0] || null; } catch (e) { /* ignore */ }
     var who = String(m.Sender || '');
@@ -210,7 +215,7 @@ function piMaster_(p, sess) {
   });
   rows.sort(function (a, b) { return a.time < b.time ? 1 : -1; });
   var staff = Object.keys(types).sort();
-  return { result: 'success', me: sess.name, staff: staff, rows: rows.slice(0, 2000) };
+  return { result: 'success', me: sess.name, staff: staff, rows: rows.slice(0, 2000), diag: diag };
 }
 
 function piSession_(token) {
