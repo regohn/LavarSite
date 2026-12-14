@@ -243,7 +243,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-13";
+const PAGE_VERSION = "2026-12-14-14";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -698,7 +698,7 @@ async function loadMaster() {
   if ($("mHist").checked) { const h = await api("inboxMasterHistory").catch(() => null); histDiag = h && h.diag || null; histRows = h && h.result === "success" ? h.rows : (toast((h && h.error) || "Could not load the Delivery tab history. Reload the page and try again.", 8000), []); } else { histRows = []; histDiag = null; }
   masterRows = chatRows.concat(histRows);
   const sel = $("mStaff"), cur = sel.value;
-  sel.innerHTML = '<option value="">All staff</option>' + Array.from(new Set((r.staff || []).concat(histRows.map(x => x.uploader).filter(Boolean)))).sort().map(n => `<option>${esc(n)}</option>`).join("");
+  sel.innerHTML = '<option value="">All staff</option>' + Array.from(new Set((r.staff || []).concat(chatRows.map(x => x.uploader), histRows.map(x => x.uploader)).filter(Boolean))).sort((p, q) => p.toLowerCase() < q.toLowerCase() ? -1 : 1).map(n => `<option>${esc(n)}</option>`).join("");
   sel.value = cur;
   const st = $("mStatus"), cs = st.value, seen = Array.from(new Set(masterRows.map(x => x.status))).sort();
   st.innerHTML = '<option value="">All statuses</option>' + seen.map(x => `<option value="${esc(x)}">${esc(STATUS_LABEL[x] || x)}</option>`).join("");
