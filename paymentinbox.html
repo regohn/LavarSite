@@ -110,6 +110,15 @@
   .th .lab.pay { color: var(--green-d); font-weight: 700; }
   .th button { padding: 3px 8px; font-size: 11px; }
   .composer .files .badge { position: absolute; left: 2px; bottom: 2px; background: var(--green); color: #fff; font-size: 11px; padding: 0 4px; border-radius: 4px; }
+  .mtable { width: 100%; table-layout: fixed; border-collapse: collapse; background: #fff; font-size: 11px; }
+  .mtable th { background: #dfe7ee; text-align: left; padding: 6px 5px; position: sticky; top: -10px; z-index: 2; }
+  .mtable td { padding: 6px 5px; border-top: 1px solid #eef1f4; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; }
+  .mtable td.num, .mtable th.num { text-align: right; }
+  .tag { display: inline-block; border-radius: 10px; padding: 1px 7px; font-size: 10px; background: #e3e7ec; color: #35414d; }
+  .tag.admin { background: #e5d4f7; color: #5b2a8c; }
+  .mbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
+  .mbar select, .mbar input { padding: 6px 8px; font-size: 12px; height: 31px; }
+  .mbar input { flex: 1; min-width: 120px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
@@ -118,6 +127,7 @@
   <div class="top">
     <a id="homeBtn" href="https://regohn.github.io/LavarSite/pickuprequest.html">🏠 Home</a>
     <h1 id="title">Payment Inbox</h1>
+    <button id="masterBtn" class="hidden">📊 Master view</button>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
 
@@ -149,6 +159,22 @@
     <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
     <div id="feed"></div>
     <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
+  </div>
+
+  <!-- Master view (admin only): every upload from every staff member -->
+  <div id="masterView" class="view hidden">
+    <div class="mbar">
+      <select id="mStaff"><option value="">All staff</option></select>
+      <select id="mStatus"><option value="">All statuses</option></select>
+      <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
+      <span id="mCount" class="hint" style="margin:0"></span>
+    </div>
+    <table class="mtable">
+      <colgroup><col style="width:15%"><col style="width:13%"><col style="width:9%"><col style="width:16%"><col style="width:14%"><col style="width:10%"><col style="width:13%"><col style="width:10%"></colgroup>
+      <thead><tr><th>When</th><th>Uploaded by</th><th>JO#</th><th>Customer</th><th>Ref #</th><th class="num">Amount</th><th>Status</th><th>Pic</th></tr></thead>
+      <tbody id="mBody"></tbody>
+    </table>
+    <div id="mEmpty" class="empty hidden">No uploads match.</div>
   </div>
 
   <!-- Composer (always at the bottom) -->
@@ -260,7 +286,9 @@ function loadSession() {
   try { const s = JSON.parse(sessionStorage.getItem("pi_session") || "null"); if (s && s.expiresAt > Date.now()) session = s; } catch (e) {}
 }
 function show(view) {
-  ["loginView", "feedView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  ["loginView", "feedView", "masterView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  $("masterBtn").classList.toggle("hidden", !(session && session.userType === "admin" && view !== "loginView"));
+  $("masterBtn").textContent = view === "masterView" ? "💬 My chats" : "📊 Master view";
   $("composer").classList.toggle("hidden", view === "loginView");
   $("logoutBtn").classList.toggle("hidden", view === "loginView");
 }
@@ -271,7 +299,7 @@ async function doLogin() {
   try {
     const r = await api("inboxLogin", { pin, deviceId: deviceId() });
     if (r.result === "success") {
-      session = { token: r.token, name: r.name, expiresAt: Date.now() + r.expiresInSeconds * 1000 };
+      session = { token: r.token, name: r.name, userType: r.userType || "staff", expiresAt: Date.now() + r.expiresInSeconds * 1000 };
       saveSession(); $("pinInput").value = ""; startApp();
     } else { $("loginErr").textContent = r.error || "Could not log in."; }
   } catch (e) { $("loginErr").textContent = "No connection. Try again."; }
@@ -279,7 +307,7 @@ async function doLogin() {
 }
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
-  session = null; sessionStorage.removeItem("pi_session"); feed = [];
+  session = null; masterOn = false; sessionStorage.removeItem("pi_session"); feed = [];
   show("loginView"); $("title").textContent = "Payment Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
@@ -492,6 +520,45 @@ async function renderFeed() {
   box._keys = order;
 }
 
+// ====================================================================
+//  Master view (admin only, read only)
+// ====================================================================
+let masterRows = [], masterOn = false;
+async function loadMaster() {
+  const r = await api("inboxMaster").catch(() => null);
+  if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
+  bump(); masterRows = r.rows || [];
+  const sel = $("mStaff"), cur = sel.value;
+  sel.innerHTML = '<option value="">All staff</option>' + (r.staff || []).map(n => `<option>${esc(n)}</option>`).join("");
+  sel.value = cur;
+  const st = $("mStatus"), cs = st.value, seen = Array.from(new Set(masterRows.map(x => x.status))).sort();
+  st.innerHTML = '<option value="">All statuses</option>' + seen.map(x => `<option value="${esc(x)}">${esc(STATUS_LABEL[x] || x)}</option>`).join("");
+  st.value = cs;
+  renderMaster();
+}
+function renderMaster() {
+  const who = $("mStaff").value, stat = $("mStatus").value, q = ($("mFilter").value || "").trim().toLowerCase();
+  const rows = masterRows.filter(x => (!who || x.uploader === who) && (!stat || x.status === stat) &&
+    (!q || (x.jos + " " + x.customer + " " + x.ref + " " + x.uploader).toLowerCase().indexOf(q) > -1));
+  $("mCount").textContent = rows.length + " of " + masterRows.length;
+  $("mEmpty").classList.toggle("hidden", rows.length > 0);
+  $("mBody").innerHTML = rows.map(x => `<tr><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span></td>
+    <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
+    <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
+    <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td>
+    <td>${x.pictureIds.length ? `<button class="ghost small" data-mp="${esc(x.pictureIds[0])}">View</button>` : ""}</td></tr>`).join("");
+  $("mBody").querySelectorAll("[data-mp]").forEach(b => b.onclick = () => openLightbox(b.dataset.mp, ""));
+}
+function toggleMaster() {
+  masterOn = !masterOn;
+  show(masterOn ? "masterView" : "feedView");
+  $("composer").classList.toggle("hidden", masterOn);
+  if (masterOn) loadMaster();
+}
+$("masterBtn").onclick = toggleMaster;
+["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
+$("mFilter").addEventListener("input", renderMaster);
+
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
   const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
@@ -664,7 +731,7 @@ async function pollLoop() {
       const pend = (await db.all()).length;
       const active = pend > 0 || feed.some(c => c.messages.some(m => m.kind === "upload" && !FINAL.has(m.status)));
       delay = document.hidden ? 30000 : (active ? 2500 : 10000);
-      if (!document.hidden) await loadFeed();
+      if (!document.hidden) { if (masterOn) await loadMaster(); else await loadFeed(); }
       if (!netOk) delay = Math.max(delay, 5000);
     }
   } catch (e) {}
@@ -672,7 +739,7 @@ async function pollLoop() {
   setTimeout(pollLoop, delay);
 }
 function startApp() {
-  show("feedView"); $("title").textContent = "Payment Inbox · " + session.name;
+  masterOn = false; show("feedView"); $("title").textContent = "Payment Inbox · " + session.name;
   const c = cacheGet("pi_feed"); if (c) { feed = c.chats || []; skew = c.skew || 0; deleteMinutes = c.deleteMinutes || 30; }
   renderFeed(); loadFeed(); flushOutbox(true);
   if (!pollOn) { pollOn = true; setTimeout(pollLoop, 2500); }

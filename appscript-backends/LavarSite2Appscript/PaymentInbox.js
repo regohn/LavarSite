@@ -24,7 +24,7 @@ var PI_PARENT_FOLDER = '1L_Me8mQr0M6qNje1OkLgd8mx5FRrYpyr';   // same Drive fold
 var PI_TAB_PINS = 'StaffPins';
 var PI_TAB_CHATS = 'PaymentChats';
 var PI_TAB_MSGS = 'PaymentInbox';
-var PI_PIN_HEADERS = ['Name', 'New PIN (type here)', 'PinHash', 'Active'];
+var PI_PIN_HEADERS = ['Name', 'New PIN (type here)', 'PinHash', 'Active', 'UserType'];   // UserType: staff (default) or admin (can open the Master view)
 var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'LastActivity', 'Status', 'LastText', 'DeletedAt', 'DeletedBy'];
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
@@ -56,6 +56,7 @@ function paymentInboxPost_(e) {
 
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
+    if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
     if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
     if (action === 'inboxUpload') return piJson_(piUpload_(p, sess));
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
@@ -163,14 +164,14 @@ function piLogin_(p) {
   if (!pin) return { result: 'error', error: 'Enter your PIN.' };
   var sh = piSheet_(PI_TAB_PINS, PI_PIN_HEADERS);
   var last = sh.getLastRow();
-  var name = null;
+  var name = null, userType = 'staff';
   if (last >= 2) {
-    var vals = sh.getRange(2, 1, last - 1, 4).getValues();
+    var vals = sh.getRange(2, 1, last - 1, 5).getValues();
     for (var i = 0; i < vals.length; i++) {
       var n = String(vals[i][0] || '').trim();
       var h = String(vals[i][2] || '').trim();
       var active = String(vals[i][3] || '').trim().toLowerCase();
-      if (n && h && active !== 'no' && h === piHash_(pin, n)) { name = n; break; }
+      if (n && h && active !== 'no' && h === piHash_(pin, n)) { name = n; userType = piUserType_(vals[i][4]); break; }
     }
   }
   if (!name) {
@@ -179,8 +180,37 @@ function piLogin_(p) {
   }
   cache.remove(failKey);
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  cache.put('pi_sess_' + token, JSON.stringify({ name: name, at: new Date().getTime() }), PI_SESSION_SECONDS);
-  return { result: 'success', token: token, name: name, expiresInSeconds: PI_SESSION_SECONDS };
+  cache.put('pi_sess_' + token, JSON.stringify({ name: name, userType: userType, at: new Date().getTime() }), PI_SESSION_SECONDS);
+  return { result: 'success', token: token, name: name, userType: userType, expiresInSeconds: PI_SESSION_SECONDS };
+}
+
+function piUserType_(v) { return String(v || '').trim().toLowerCase() === 'admin' ? 'admin' : 'staff'; }
+
+/** MASTER VIEW (admin only): every upload from every staff member, one row per upload, with who did it and their user type. Read only. */
+function piMaster_(p, sess) {
+  if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  var types = {};
+  var pins = piReadAll_(PI_TAB_PINS, PI_PIN_HEADERS).rows;
+  pins.forEach(function (r) { var n = String(r.Name || '').trim(); if (n) types[n] = piUserType_(r.UserType); });
+  var chats = {};
+  piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
+  var rows = [];
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
+    var c = chats[String(m.ChatID)];
+    if (!c || String(c.Status) === 'Deleted') return;
+    var pay = null;
+    try { var arr = m.Payments ? JSON.parse(m.Payments) : []; pay = arr[0] || null; } catch (e) { /* ignore */ }
+    var who = String(m.Sender || '');
+    rows.push({ msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), uploader: who, userType: types[who] || 'staff',
+      jos: String(m.JOs), customer: String(m.Customer || c.Customer || ''), ref: pay ? String(pay.ref || '') : '',
+      amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: pay ? String(pay.paymentType || '') : '',
+      status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''),
+      pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [] });
+  });
+  rows.sort(function (a, b) { return a.time < b.time ? 1 : -1; });
+  var staff = Object.keys(types).sort();
+  return { result: 'success', me: sess.name, staff: staff, rows: rows.slice(0, 2000) };
 }
 
 function piSession_(token) {
@@ -534,7 +564,7 @@ function piPicture_(p, sess) {
   var id = String(p.fileId || '');
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows;
   var mine = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.StartedBy) === String(sess.name); }).map(function (c) { return String(c.ChatID); });
-  var ok = rows.some(function (m) { return mine.indexOf(String(m.ChatID)) > -1 && String(m.PictureIDs).split(',').indexOf(id) > -1; });
+  var ok = rows.some(function (m) { return (sess.userType === 'admin' || mine.indexOf(String(m.ChatID)) > -1) && String(m.PictureIDs).split(',').indexOf(id) > -1; });
   if (!ok) return { result: 'error', error: 'Not found.' };
   var file = DriveApp.getFileById(id);
   if (String(p.full) !== '1') {
