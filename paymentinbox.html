@@ -191,6 +191,7 @@
       <button class="ghost small" id="expandAll" title="Expand all">Expand</button>
     </div>
     <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
+    <div class="hint hidden" id="adminHint">This list shows your own chats only. Open <b>Master view</b> to see everybody's uploads and the Delivery tab history.</div>
     <div id="feed"></div>
     <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
   </div>
@@ -242,7 +243,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-11";
+const PAGE_VERSION = "2026-12-14-12";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -503,11 +504,12 @@ function chatStatus(c) {
 }
 
 const COUNT_LABELS = [["ReadyToConfirm", "unconfirmed"], ["NeedsReview", "need review"], ["Queued", "waiting to be read"], ["Reading", "being read"], ["Failed", "could not read"], ["Rejected", "rejected"], ["NotConfirmed", "not confirmed"]];
-let countsAt = 0;
+let countsAt = 0, countsScope = "";
 async function refreshCounts(force) {
-  if (!session || (!force && Date.now() - countsAt < 15000)) return;
-  countsAt = Date.now();
-  const r = await api("inboxCounts").catch(() => null);
+  const scope = masterOn ? "all" : "mine";
+  if (!session || (!force && scope === countsScope && Date.now() - countsAt < 15000)) return;
+  countsAt = Date.now(); countsScope = scope;
+  const r = await api("inboxCounts", { scope }).catch(() => null);
   if (!r || r.result !== "success") return;
   const parts = COUNT_LABELS.filter(([k]) => r.counts[k] > 0).map(([k, l]) => `${r.counts[k]} ${l}`);
   $("sumBox").innerHTML = parts.length ? esc(parts.join(" · ")) : `<span class="q">All saved</span>`;
@@ -768,7 +770,8 @@ function toggleMaster() {
   masterOn = !masterOn;
   show(masterOn ? "masterView" : "feedView");
   $("composer").classList.toggle("hidden", masterOn);
-  if (masterOn) loadMaster();
+  if (masterOn) loadMaster(); else loadFeed();
+  refreshCounts(true);
 }
 $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
@@ -997,6 +1000,7 @@ async function pollLoop() {
 }
 function startApp() {
   masterOn = false; show("feedView"); $("title").textContent = "Payment Inbox · " + session.name;
+  $("adminHint").classList.toggle("hidden", session.userType !== "admin");
   const c = cacheGet("pi_feed"); if (c) { feed = c.chats || []; skew = c.skew || 0; deleteMinutes = c.deleteMinutes || 30; }
   renderFeed(); loadFeed(); flushOutbox(true);
   if (!pollOn) { pollOn = true; setTimeout(pollLoop, 2500); }
