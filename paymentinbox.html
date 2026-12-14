@@ -113,11 +113,18 @@
   .mtable { width: 100%; table-layout: fixed; border-collapse: collapse; background: #fff; font-size: 11px; }
   .mtable th { background: #dfe7ee; text-align: left; padding: 6px 5px; position: sticky; top: -10px; z-index: 2; }
   .mtable td { padding: 3px 5px; line-height: 1.2; border-top: 1px solid #eef1f4; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; }
+  .mtable th[data-s] { cursor: pointer; user-select: none; white-space: nowrap; }
+  .mtable th[data-s]:hover { background: #cfdbe6; }
   .mtable td.num, .mtable th.num { text-align: right; }
   .tag { display: inline-block; border-radius: 10px; padding: 1px 7px; font-size: 10px; background: #e3e7ec; color: #35414d; }
   .tag.admin { background: #e5d4f7; color: #5b2a8c; }
   .mbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
-  .mbar select, .mbar input { padding: 6px 8px; font-size: 12px; height: 31px; }
+  .mbar { gap: 4px; margin: 0 0 5px; }
+  .mbar select, .mbar input { padding: 2px 6px; font-size: 11px; height: 22px; }
+  .mbar button { padding: 2px 9px; font-size: 11px; height: 22px; line-height: 1; border-radius: 6px; }
+  .mbar .seg { display: flex; border: 1px solid var(--green); border-radius: 6px; overflow: hidden; }
+  .mbar .seg button { border-radius: 0; background: #fff; color: var(--green); }
+  .mbar .seg button.on { background: var(--green); color: #fff; }
   .mbar input { flex: 1; min-width: 120px; }
   .svc { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 2px 0 6px; }
   .svc label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
@@ -188,7 +195,7 @@
     </div>
     <table class="mtable">
       <colgroup><col style="width:15%"><col style="width:12%"><col style="width:9%"><col style="width:18%"><col style="width:17%"><col style="width:11%"><col style="width:18%"></colgroup>
-      <thead><tr><th>When</th><th>Uploaded by</th><th>JO#</th><th>Customer</th><th>Ref #</th><th class="num">Amount</th><th>Status</th></tr></thead>
+      <thead><tr id="mHead"><th data-s="time">When</th><th data-s="uploader">Uploaded by</th><th data-s="jo">JO#</th><th data-s="customer">Customer</th><th data-s="ref">Ref #</th><th data-s="amount" class="num">Amount</th><th data-s="status">Status</th></tr></thead>
       <tbody id="mBody"></tbody>
     </table>
     <div id="mEmpty" class="empty hidden">No uploads match.</div>
@@ -600,7 +607,17 @@ async function loadMaster() {
   $("mCustList").innerHTML = Array.from(new Set(masterRows.map(x => x.customer).filter(Boolean))).sort().map(n => `<option value="${esc(n)}">`).join("");
   renderMaster();
 }
-let mKeys = [];
+let mKeys = [], mSort = { key: "time", dir: -1 };
+function mSortVal(x, k) {
+  if (k === "time") return new Date(x.time).getTime() || 0;
+  if (k === "jo") return parseInt(String(x.jos).split(",")[0], 10) || 0;
+  if (k === "amount") return x.amount == null ? -1 : Number(x.amount);
+  if (k === "uploader") return String(x.uploader || "").toLowerCase();
+  if (k === "customer") return String(x.customer || "").toLowerCase();
+  if (k === "ref") return String(x.ref || "").toLowerCase();
+  if (k === "status") return String(STATUS_LABEL[x.status] || x.status || "").toLowerCase();
+  return 0;
+}
 const mOpen = new Set(), mChat = {};     // upload lines opened inline (msgId) and their chats
 function mCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("pi_mcollapsed") || "[]")); } catch (e) { return new Set(); } }
 function renderMaster() {
@@ -616,6 +633,8 @@ function renderMaster() {
   rows.forEach(x => { const g = groupOf(x.time, groupMode); if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); } groups[g.key].items.push(x); });
   order.sort((a, b) => (groups[a].g.sort < groups[b].g.sort ? 1 : -1));
   mKeys = order.slice();
+  order.forEach(k => groups[k].items.sort((a, b) => { const va = mSortVal(a, mSort.key), vb = mSortVal(b, mSort.key); return (va < vb ? -1 : va > vb ? 1 : 0) * mSort.dir || (new Date(b.time) - new Date(a.time)); }));
+  $("mHead").querySelectorAll("th").forEach(th => { th.textContent = th.textContent.replace(/ [▲▼]$/, ""); if (th.dataset.s === mSort.key) th.textContent += mSort.dir > 0 ? " ▲" : " ▼"; });
   const closed = mCollapsed();
   let html = "";
   order.forEach(k => {
@@ -655,6 +674,7 @@ function toggleMaster() {
 $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
 $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
+$("mHead").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.s; mSort = { key: k, dir: mSort.key === k ? -mSort.dir : (k === "time" || k === "amount" ? -1 : 1) }; renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
 $("mCust").addEventListener("input", renderMaster);
 $("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
