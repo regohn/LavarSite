@@ -492,7 +492,7 @@ function postHtml(c, pend) {
       if (m.status === "ReadyToConfirm") {
         const p = (m.payments || [])[0];
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
-          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
+          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button><button class="ghost" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑</button></div></div>`;
       }
       if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
       if (m.status === "Queued" || m.status === "Reading") reading = true;
@@ -564,6 +564,13 @@ async function renderFeed() {
   box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
   box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
   box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
+  box.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
+    if (!confirm("Delete this upload?\n\nIt has not been confirmed or saved. This cannot be undone.")) return;
+    b.disabled = true;
+    const r = await api("inboxDeleteUpload", { uploadId: b.dataset.rm }).catch(() => ({ result: "error", error: "No connection. Please try again." }));
+    if (r.result !== "success") toast(r.error || "Could not delete.", 7000); else toast("Upload deleted.");
+    b.disabled = false; loadFeed();
+  });
   box.querySelectorAll("[data-assoc]").forEach(b => b.onclick = () => assocOpen(b.dataset.assoc));
   box.querySelectorAll("[data-assocx]").forEach(b => b.onclick = () => { delete assoc[b.dataset.assocx]; renderFeed(); });
   box.querySelectorAll("[data-assocsave]").forEach(b => b.onclick = () => assocSave(b.dataset.assocsave));
