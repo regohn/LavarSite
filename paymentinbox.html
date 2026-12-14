@@ -124,6 +124,8 @@
   .svc.bad { outline: 2px solid var(--bad); border-radius: 6px; padding: 3px 6px; }
   .mgrp td { background: #dfe7ee; font-weight: 600; cursor: pointer; user-select: none; }
   .mgrp .cnt { float: right; font-weight: 400; color: var(--mut); }
+  .mrow td:first-child { padding-left: 30px; }
+  .mdet > td { padding-left: 30px; }
   .mrow { cursor: pointer; } .mrow:hover td, .mrow.open td { background: #f3f8f4; }
   .mdet > td { padding: 4px 6px 10px; background: #f3f6f9; }
   .adminchat { align-items: flex-start; overflow-y: auto; padding: 14px 8px; }
@@ -144,7 +146,6 @@
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
 
-  <div class="banner">UNDER CONSTRUCTION - DO NOT USE</div>
 
   <div id="netBar" class="netbar hidden"></div>
 
@@ -218,7 +219,7 @@
 const INBOX_URL = "https://script.google.com/macros/s/AKfycbz0JBUrLNAj5kExsCSnOcRGuuHTrMhJfjdCNsTUuOOnSRbUCq1F63dZ95u-S8eXyO-b/exec";
 const STATUS_LABEL = {
   Sending: "Sending", Waiting: "Waiting for signal", Queued: "Received, waiting to be read", Reading: "Reading the screenshot",
-  ReadyToConfirm: "Please confirm", NeedsReview: "Needs Sir Will", Failed: "Could not read", Saved: "Saved", Rejected: "Rejected", NotConfirmed: "Not confirmed"
+  ReadyToConfirm: "Please confirm", NeedsReview: "Needs review", Failed: "Could not read", Saved: "Saved", Rejected: "Rejected", NotConfirmed: "Not confirmed"
 };
 const FINAL = new Set(["Saved", "Rejected", "Failed"]);
 
@@ -510,7 +511,7 @@ function postHtml(c, pend) {
   if (c.chatId) {
     const left = Math.ceil((c.deleteUntil - (Date.now() + skew)) / 60000);
     if (c.canDelete && left > 0) html += `<span class="note">🗑 Delete available for ${left} more min (30 min after you start a chat).</span><button class="del" data-del="${esc(c.chatId)}">Delete chat</button>`;
-    else if (c.hasSaved) html += `<span class="note">Saved to the Delivery tab, so it cannot be deleted here. Ask Sir Will.</span>`;
+    else if (c.hasSaved) html += `<span class="note">Saved to the Delivery tab, so it cannot be deleted here. Ask the admin.</span>`;
     else html += `<span class="note">Delete is only available for ${deleteMinutes} minutes after a chat is started.</span>`;
   } else html += `<span class="note">Sending…</span>`;
   if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
@@ -651,7 +652,7 @@ $("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.dele
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
   const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
-  if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent to Sir Will.");
+  if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
   btn.disabled = false; loadFeed();
 }
 let editTarget = null;

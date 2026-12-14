@@ -339,12 +339,12 @@ function piUpload_(p, sess) {
     if (existing && String(existing.StartedBy) !== String(sess.name)) {
       piAppendMsg_({
         MsgID: piNewId_('S'), ChatID: existing.ChatID, Time: now, Sender: 'System', Kind: 'system',
-        Text: sess.name + ' tried to upload for JO ' + jos.join(', ') + ' in a new chat. Nothing was saved. Please continue here, or ask Sir Will.',
+        Text: sess.name + ' tried to upload for JO ' + jos.join(', ') + ' in a new chat. Nothing was saved. Please continue here, or ask the admin.',
         JOs: jos.join(',')
       });
       piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, existing._row, { LastActivity: now });
       return { result: 'blocked',
-        message: 'JO ' + jos.join(', ') + ' already has an upload chat started by ' + existing.StartedBy + '. Ask ' + existing.StartedBy + ' to continue it, or ask Sir Will.' };
+        message: 'JO ' + jos.join(', ') + ' already has an upload chat started by ' + existing.StartedBy + '. Ask ' + existing.StartedBy + ' to continue it, or ask the admin.' };
     }
 
     // Rule: one chat per JO. If the JO already has a chat (the staff member's own), the upload goes into that chat
@@ -503,7 +503,7 @@ function piDeleteChat_(p, sess) {
     var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
     var mine = msgs.rows.filter(function (m) { return String(m.ChatID) === String(c.ChatID); });
     if (mine.some(function (m) { return m.Kind === 'upload' && m.Status === 'Saved'; })) {
-      return { result: 'error', error: 'This chat has a payment that is already saved to the Delivery tab, so it cannot be deleted. Ask Sir Will.' };
+      return { result: 'error', error: 'This chat has a payment that is already saved to the Delivery tab, so it cannot be deleted. Ask the admin.' };
     }
     mine.forEach(function (m) { piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Deleted' }); });
     piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Deleted', DeletedAt: piNowIso_(), DeletedBy: sess.name });
@@ -538,11 +538,11 @@ function piEdit_(p, sess) {
     // ---- change the JO# (whole chat)
     var newJos = String(p.jos || '').trim() ? piParseJos_(p.jos) : null;
     if (newJos && newJos.join(',') !== piParseJos_(chat.JOs).join(',')) {
-      if (mine.some(function (x) { return x.Status === 'Saved'; })) return { result: 'error', error: 'A payment in this chat is already saved to the Delivery tab, so the JO# cannot be changed here. Ask Sir Will.' };
+      if (mine.some(function (x) { return x.Status === 'Saved'; })) return { result: 'error', error: 'A payment in this chat is already saved to the Delivery tab, so the JO# cannot be changed here. Ask the admin.' };
       var missingJos = piMissingJos_(newJos);
       if (missingJos.length) return { result: 'error', error: 'JO# Not Found (' + missingJos.join(', ') + ')' };
       var other = piFindChatForJos_(newJos, chats.rows.filter(function (c) { return String(c.ChatID) !== String(chat.ChatID); }));
-      if (other) return { result: 'error', error: 'JO ' + newJos.join(', ') + ' already has a chat' + (String(other.StartedBy) === String(who) ? ' of yours. Add the upload there instead.' : ' started by ' + other.StartedBy + '. Ask Sir Will.') };
+      if (other) return { result: 'error', error: 'JO ' + newJos.join(', ') + ' already has a chat' + (String(other.StartedBy) === String(who) ? ' of yours. Add the upload there instead.' : ' started by ' + other.StartedBy + '. Ask the admin.') };
       var oldJos = piParseJos_(chat.JOs).join(', ');
       mine.forEach(function (x) {
         var patch = { JOs: newJos.join(',') };
@@ -557,7 +557,7 @@ function piEdit_(p, sess) {
 
     // ---- replace / add a picture
     if (p.slot !== undefined && p.slot !== '' && p.f0) {
-      if (m.Status === 'Saved') return { result: 'error', error: 'This one is already saved to the Delivery tab, so its pictures cannot be changed here. Ask Sir Will.' };
+      if (m.Status === 'Saved') return { result: 'error', error: 'This one is already saved to the Delivery tab, so its pictures cannot be changed here. Ask the admin.' };
       var ids = String(m.PictureIDs).split(',').filter(String);
       var slot = parseInt(p.slot, 10);
       if (isNaN(slot) || slot < 0 || slot > ids.length || slot >= PI_MAX_PICTURES) return { result: 'error', error: 'You can have up to ' + PI_MAX_PICTURES + ' pictures.' };
@@ -921,7 +921,7 @@ function piProcessOne_(sh, m) {
   var cells = { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Flags: JSON.stringify(flags), Customer: customer, LastError: '' };
 
   if (review.length) {
-    piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\n' + deliveryLines.join('\n') + '\n\nSir Will needs to look at this first:\n- ' + review.join('\n- '), cells);
+    piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\n' + deliveryLines.join('\n') + '\n\nNeeds review first:\n- ' + review.join('\n- '), cells);
   } else {
     piFinish_(sh, m, 'ReadyToConfirm', 'I read:\n' + summary + '\nJO ' + jos.join(', ') + (customer ? ' · ' + customer : '') + (joTotal ? ' · JO total ' + piPeso_(joTotal) : '') + '\n' + deliveryLines.join('\n') +
       (warn.length ? '\n\n' + warn.map(function (w) { return '⚠ ' + w; }).join('\n') : '') + '\n\nIs this correct? Press Confirm to save it.', cells);
@@ -1166,7 +1166,7 @@ function piSave_(sh, m, who, viaReview) {
 }
 
 // ------------------------------------------------------------------
-//  Confirm / not right (staff) and review decisions (Sir Will)
+//  Confirm / not right (staff) and review decisions (the admin)
 // ------------------------------------------------------------------
 function piConfirm_(p, sess) {
   var lock = LockService.getScriptLock();
@@ -1182,7 +1182,7 @@ function piConfirm_(p, sess) {
 
     if (decision === 'reject') {
       var note = String(p.note || '').trim();
-      piFinish_(rows.sheet, m, 'NeedsReview', sess.name + ' says this is not right' + (note ? ': ' + note : '.') + '\nSir Will will review it.', { ReviewNote: note });
+      piFinish_(rows.sheet, m, 'NeedsReview', sess.name + ' says this is not right' + (note ? ': ' + note : '.') + '\nIt was sent for review.', { ReviewNote: note });
       return { result: 'success', status: 'NeedsReview' };
     }
 
@@ -1246,10 +1246,10 @@ function piAdminDecision_(p) {
     var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId); })[0];
     if (!m || m.Kind !== 'upload') return { result: 'error', error: 'Upload not found.' };
     var note = String(p.note || '').trim();
-    var who = String(p.reviewer || 'Sir Will');
+    var who = String(p.reviewer || 'Admin');
     var now = piNowIso_();
     if (p.decision === 'reject') {
-      piFinish_(rows.sheet, m, 'Rejected', 'Sir Will rejected this upload' + (note ? ': ' + note : '.') + '\nPlease send it again if needed.', { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now });
+      piFinish_(rows.sheet, m, 'Rejected', 'The admin rejected this upload' + (note ? ': ' + note : '.') + '\nPlease send it again if needed.', { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now });
       return { result: 'success', status: 'Rejected' };
     }
     // approve: optional corrections to the first payment
@@ -1272,7 +1272,7 @@ function piAdminDecision_(p) {
 
 
 // ------------------------------------------------------------------
-//  Unconfirmed uploads + daily email to Sir Will
+//  Unconfirmed uploads + daily email to the admin
 // ------------------------------------------------------------------
 /** Flags a ready-to-confirm upload that has waited 3 hours, and everything still waiting after 8 PM (Manila). */
 function piFlagUnconfirmed_() {
@@ -1293,12 +1293,12 @@ function piFlagUnconfirmed_() {
       flags.push({ type: 'NotConfirmed', text: 'NOT_CONFIRMED: waiting ' + Math.round(ageH * 10) / 10 + ' hours for ' + m.Sender });
       piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Flags: JSON.stringify(flags) });
       piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: piNowIso_(), Sender: 'System', Kind: 'system',
-        Text: '\u26a0 This upload has not been confirmed yet. It has been flagged for Sir Will. Please press Confirm or Not right.', JOs: m.JOs, Status: 'NotConfirmed' });
+        Text: '\u26a0 This upload has not been confirmed yet. It has been flagged for review. Please press Confirm or Not right.', JOs: m.JOs, Status: 'NotConfirmed' });
     }
   });
 }
 
-/** Daily email (9 PM Manila) listing what needs Sir Will. Sent only when there is something to list. */
+/** Daily email (9 PM Manila) listing what needs the admin. Sent only when there is something to list. */
 function inboxDailyEmail() {
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (m) { return m.Kind === 'upload'; });
@@ -1318,7 +1318,7 @@ function inboxDailyEmail() {
 }
 
 // ------------------------------------------------------------------
-//  ONE-TIME CLEANUP (run from the editor): old "Needs Sir Will" uploads re-checked under the new rules.
+//  ONE-TIME CLEANUP (run from the editor): old "Needs review" uploads re-checked under the new rules.
 //    - only reason = payment date before the JO was created  -> "Please confirm" (ReadyToConfirm), warning only
 //    - a reason = ref already used on another JO              -> Rejected
 //    - anything else                                          -> left alone
@@ -1332,16 +1332,16 @@ function inboxCleanupOldReviews() { return piCleanup_(true); }
 function piCleanup_(apply) {
   var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
-  var lastReview = {};      // ChatID -> text of the latest "Sir Will needs to look at this first" system note
+  var lastReview = {};      // ChatID -> text of the latest "Needs review first" system note
   msgs.rows.forEach(function (m) {
-    if (m.Kind === 'system' && String(m.Text).indexOf('Sir Will needs to look at this first') > -1) lastReview[String(m.ChatID)] = String(m.Text);
+    if (m.Kind === 'system' && /(Sir Will needs to look at this first|Needs review first)/.test(String(m.Text))) lastReview[String(m.ChatID)] = String(m.Text);
   });
   var log = [['When', 'JO', 'Uploaded by', 'Old status', 'Reasons found', 'Action', 'Applied']];
   var now = piNowIso_();
   msgs.rows.forEach(function (m) {
     if (m.Kind !== 'upload' || m.Status !== 'NeedsReview') return;
     var text = lastReview[String(m.ChatID)] || '';
-    var reasons = text.indexOf('Sir Will needs to look at this first:') > -1 ? text.split('Sir Will needs to look at this first:')[1].split('\n- ').map(function (x) { return x.replace(/^\s*-\s*/, '').trim(); }).filter(String) : [];
+    var reasons = /(Sir Will needs to look at this first|Needs review first):/.test(text) ? text.split(/(?:Sir Will needs to look at this first|Needs review first):/)[1].split('\n- ').map(function (x) { return x.replace(/^\s*-\s*/, '').trim(); }).filter(String) : [];
     var action = 'left alone';
     var dup = reasons.some(function (r) { return /already used on JO/i.test(r); });
     var dateOnly = reasons.length > 0 && reasons.every(function (r) { return /earlier than the JO was created/i.test(r); });
@@ -1361,6 +1361,6 @@ function piCleanup_(apply) {
   var ss = piSs_();
   var sh = ss.getSheetByName('InboxCleanupLog') || ss.insertSheet('InboxCleanupLog');
   sh.clear(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
-  Logger.log((apply ? 'APPLIED' : 'PREVIEW') + ': ' + (log.length - 1) + ' Needs Sir Will rows looked at. See tab InboxCleanupLog.\n' + log.slice(1).map(function (r) { return r.join(' · '); }).join('\n'));
+  Logger.log((apply ? 'APPLIED' : 'PREVIEW') + ': ' + (log.length - 1) + ' Needs review rows looked at. See tab InboxCleanupLog.\n' + log.slice(1).map(function (r) { return r.join(' · '); }).join('\n'));
   return log.length - 1;
 }
