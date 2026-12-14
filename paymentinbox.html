@@ -112,7 +112,7 @@
   .composer .files .badge { position: absolute; left: 2px; bottom: 2px; background: var(--green); color: #fff; font-size: 11px; padding: 0 4px; border-radius: 4px; }
   .mtable { width: 100%; table-layout: fixed; border-collapse: collapse; background: #fff; font-size: 11px; }
   .mtable th { background: #dfe7ee; text-align: left; padding: 6px 5px; position: sticky; top: -10px; z-index: 2; }
-  .mtable td { padding: 6px 5px; border-top: 1px solid #eef1f4; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; }
+  .mtable td { padding: 3px 5px; line-height: 1.2; border-top: 1px solid #eef1f4; vertical-align: top; word-wrap: break-word; overflow-wrap: anywhere; }
   .mtable td.num, .mtable th.num { text-align: right; }
   .tag { display: inline-block; border-radius: 10px; padding: 1px 7px; font-size: 10px; background: #e3e7ec; color: #35414d; }
   .tag.admin { background: #e5d4f7; color: #5b2a8c; }
@@ -182,11 +182,12 @@
       <select id="mStatus"><option value="">All statuses</option></select>
       <div class="seg" id="mSeg"><button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
       <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
+      <input id="mCust" type="text" list="mCustList" placeholder="Customer" style="max-width:150px" /><datalist id="mCustList"></datalist>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
     <table class="mtable">
-      <colgroup><col style="width:16%"><col style="width:15%"><col style="width:10%"><col style="width:18%"><col style="width:16%"><col style="width:11%"><col style="width:14%"></colgroup>
+      <colgroup><col style="width:15%"><col style="width:12%"><col style="width:9%"><col style="width:18%"><col style="width:17%"><col style="width:11%"><col style="width:18%"></colgroup>
       <thead><tr><th>When</th><th>Uploaded by</th><th>JO#</th><th>Customer</th><th>Ref #</th><th class="num">Amount</th><th>Status</th></tr></thead>
       <tbody id="mBody"></tbody>
     </table>
@@ -589,14 +590,16 @@ async function loadMaster() {
   const st = $("mStatus"), cs = st.value, seen = Array.from(new Set(masterRows.map(x => x.status))).sort();
   st.innerHTML = '<option value="">All statuses</option>' + seen.map(x => `<option value="${esc(x)}">${esc(STATUS_LABEL[x] || x)}</option>`).join("");
   st.value = cs;
+  $("mCustList").innerHTML = Array.from(new Set(masterRows.map(x => x.customer).filter(Boolean))).sort().map(n => `<option value="${esc(n)}">`).join("");
   renderMaster();
 }
 let mKeys = [];
 const mOpen = new Set(), mChat = {};     // upload lines opened inline (msgId) and their chats
 function mCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("pi_mcollapsed") || "[]")); } catch (e) { return new Set(); } }
 function renderMaster() {
-  const who = $("mStaff").value, stat = $("mStatus").value, q = ($("mFilter").value || "").trim().toLowerCase();
+  const cust = ($("mCust").value || "").trim().toLowerCase(), who = $("mStaff").value, stat = $("mStatus").value, q = ($("mFilter").value || "").trim().toLowerCase();
   const rows = masterRows.filter(x => (!who || x.uploader === who) && (!stat || x.status === stat) &&
+    (!cust || String(x.customer || "").toLowerCase().indexOf(cust) > -1) &&
     (!q || (x.jos + " " + x.customer + " " + x.ref + " " + x.uploader).toLowerCase().indexOf(q) > -1));
   $("mCount").textContent = rows.length + " of " + masterRows.length;
   if (masterDiag) $("mEmpty").textContent = "No uploads match. (Sheet has " + masterDiag.uploads + " uploads in " + masterDiag.chats + " chats; " + masterDiag.deleted + " deleted, " + masterDiag.noChat + " without a chat.)";
@@ -614,10 +617,10 @@ function renderMaster() {
     if (shut) return;
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
-      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? `<br><span class="tag admin">admin</span>` : ""}${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
+      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? ` <span class="tag admin">admin</span>` : ""}</td>
         <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
-        <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td></tr>`;
+        <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? ` <small>by ${esc(x.confirmedBy)}</small>` : ""}</td></tr>`;
       if (open) html += `<tr class="mdet"><td colspan="7"><div class="post ro" data-d="${esc(x.chatId)}">${mChat[x.chatId] ? postHtml(mChat[x.chatId], []) : "Loading…"}</div></td></tr>`;
     });
   });
@@ -646,6 +649,7 @@ $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
 $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
+$("mCust").addEventListener("input", renderMaster);
 $("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
 $("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };
 
