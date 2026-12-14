@@ -140,6 +140,7 @@
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
   .post.ro .actions, .post.ro .post-f, .post.ro .th button, .post.ro [data-assoc] { display: none !important; }
+  .post.ro button[data-rm] { display: inline-block !important; }
   .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
@@ -250,6 +251,11 @@ function fmtTime(iso) {
   if (!iso) return "";
   const d = new Date(iso); if (isNaN(d)) return "";
   return mdy(d.toISOString()) + " " + d.toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
+}
+function legacy(t) {      // old stored chat text written before the wording change (display only)
+  return String(t == null ? "" : t).replace(/Sir Will needs to look at this first/g, "Needs review first").replace(/flagged for Sir Will/g, "flagged for review")
+    .replace(/Sir Will will review it/g, "It was sent for review").replace(/Sir Will rejected/g, "The admin rejected").replace(/Ask Sir Will/g, "Ask the admin")
+    .replace(/Sent to Sir Will/g, "Sent for review").replace(/Sir Will/g, "the admin").replace(/A new "Payment Upload" row/g, "A new Delivery row");
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function newId() { return "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -487,7 +493,7 @@ function postHtml(c, pend) {
   const initial = (cust || "J").trim().charAt(0).toUpperCase();
   let html = `<div class="post-h"><div class="avatar">${esc(initial)}</div><div class="who"><b>${esc(cust || ("JO " + String(c.jos).replace(/,/g, ", ")))}</b>
     <small>${cust ? "JO " + esc(String(c.jos).replace(/,/g, ", ")) + " · " : ""}${esc(fmtTime(c.startedAt || c.lastActivity))}</small></div>
-    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc(((c.messages.filter(m => m.kind === "system").pop() || {}).text || "").replace(/\n/g, " "))}</div><div class="post-b">`;
+    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc((legacy((c.messages.filter(m => m.kind === "system").pop() || {}).text || "")).replace(/\n/g, " "))}</div><div class="post-b">`;
   let reading = false;
   c.messages.forEach(m => {
     if (m.kind === "upload") {
@@ -499,14 +505,14 @@ function postHtml(c, pend) {
       if (m.status === "ReadyToConfirm") {
         const p = (m.payments || [])[0];
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
-          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button><button class="ghost" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑</button></div></div>`;
+          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
       if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
-      if (c.chatId && ["NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1) html += `<div style="margin-top:4px"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>`;
+      if (c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1) html += `<div style="margin-top:4px"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>`;
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
-      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(m.text)}</div></div>`;
+      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(legacy(m.text))}</div></div>`;
     }
   });
   pend.forEach(p => {
