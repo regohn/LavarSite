@@ -17,6 +17,8 @@
   .app { max-width: 720px; height: 100%; margin: 0 auto; display: flex; flex-direction: column; background: #f6f8fa; box-shadow: 0 0 12px rgba(0,0,0,.12); }
   .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: var(--green); color: #fff; }
   .top h1 { margin: 0; font-size: 14px; flex: 1; }
+  .top .sum { flex: 1.6; text-align: center; font-size: 12px; font-weight: 600; }
+  .top .sum .q { opacity: .75; font-weight: 400; }
   .top a { background: rgba(255,255,255,.18); color: #fff; text-decoration: none; padding: 7px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
   .top button { background: rgba(255,255,255,.18); padding: 7px 10px; font-size: 11px; }
   .view { flex: 1; overflow-y: auto; padding: 10px; position: relative; }
@@ -157,6 +159,7 @@
   <div class="top">
     <a id="homeBtn" href="https://regohn.github.io/LavarSite/pickuprequest.html">🏠 Home</a>
     <h1 id="title">Payment Inbox</h1>
+    <div id="sumBox" class="sum"></div>
     <button id="masterBtn" class="hidden">📊 Master view</button>
     <button id="logoutBtn" class="hidden">Log out</button>
   </div>
@@ -239,7 +242,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-9";
+const PAGE_VERSION = "2026-12-14-10";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -389,7 +392,7 @@ async function doLogin() {
 }
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
-  session = null; masterOn = false; sessionStorage.removeItem("pi_session"); feed = [];
+  session = null; masterOn = false; sessionStorage.removeItem("pi_session"); feed = []; $("sumBox").textContent = "";
   show("loginView"); loadNames(); $("title").textContent = "Payment Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
@@ -499,7 +502,18 @@ function chatStatus(c) {
   return ups[ups.length - 1].status;
 }
 
+const COUNT_LABELS = [["ReadyToConfirm", "unconfirmed"], ["NeedsReview", "need review"], ["Queued", "waiting to be read"], ["Reading", "being read"], ["Failed", "could not read"], ["Rejected", "rejected"], ["NotConfirmed", "not confirmed"]];
+let countsAt = 0;
+async function refreshCounts(force) {
+  if (!session || (!force && Date.now() - countsAt < 15000)) return;
+  countsAt = Date.now();
+  const r = await api("inboxCounts").catch(() => null);
+  if (!r || r.result !== "success") return;
+  const parts = COUNT_LABELS.filter(([k]) => r.counts[k] > 0).map(([k, l]) => `${r.counts[k]} ${l}`);
+  $("sumBox").innerHTML = parts.length ? esc(parts.join(" · ")) : `<span class="q">All saved</span>`;
+}
 async function loadFeed() {
+  refreshCounts();
   const r = await api("inboxFeed").catch(() => null);
   if (!r || r.result !== "success") { if (r && r.result === "error" && r.error) toast(r.error); return; }
   bump(); skew = (r.now || Date.now()) - Date.now(); deleteMinutes = r.deleteMinutes || 30;
@@ -675,6 +689,7 @@ async function renderFeed() {
 // ====================================================================
 let masterRows = [], chatRows = [], masterOn = false, masterDiag = null, histRows = [];
 async function loadMaster() {
+  refreshCounts();
   const r = await api("inboxMaster").catch(() => null);
   if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
   bump(); chatRows = r.rows || []; masterDiag = r.diag || null;
