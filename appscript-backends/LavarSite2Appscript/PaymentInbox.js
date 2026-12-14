@@ -59,6 +59,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
     if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
+    if (action === 'inboxAssocList') return piJson_(piAssocList_(p, sess));
+    if (action === 'inboxAssocSave') return piJson_(piAssocSave_(p, sess));
     if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
     if (action === 'inboxUpload') return piJson_(piUpload_(p, sess));
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
@@ -819,10 +821,28 @@ function piProcessOne_(sh, m) {
     payments.push({ ref: ref, amount: parseFloat(r.amount) || 0, paymentType: r.paymentType || 'G-Cash',
       transactionDate: r.transactionDate || '', fileId: r.fileId });
   });
+  var noRef = false;
   if (!payments.length) {
-    piFinish_(sh, m, 'Failed', 'I could not find a reference number in the screenshot' + (ids.length > 1 ? 's' : '') +
-      '. Please send a clearer picture with the Reference No. visible.', { AIRead: JSON.stringify(reads) });
-    return;
+    // Like delivery.html: no reference number visible -> a NOREF placeholder is allowed (flagged), as long as a payment was read at all.
+    var r0 = reads[0] || {};
+    if (!(parseFloat(r0.amount) > 0)) {
+      piFinish_(sh, m, 'Failed', 'I could not read a payment in the screenshot. Please send a clearer picture of the payment.', { AIRead: JSON.stringify(reads) });
+      return;
+    }
+    noRef = true;
+    payments.push({ ref: 'NOREF-' + piNewId_('').slice(-8).toUpperCase(), amount: parseFloat(r0.amount) || 0, paymentType: r0.paymentType || 'G-Cash',
+      transactionDate: r0.transactionDate || '', fileId: r0.fileId });
+  }
+
+  // Reference format: digits only, 6 to 50 (a NOREF placeholder is exempt)
+  if (!noRef) {
+    for (var fi = 0; fi < payments.length; fi++) {
+      if (!/^\d{6,50}$/.test(payments[fi].ref)) {
+        piFinish_(sh, m, 'Rejected', 'Reference # "' + payments[fi].ref + '" is not valid. It must be numbers only, 6 to 50 digits.\nUpload not allowed. Nothing was saved. Send a clearer screenshot.',
+          { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), LastError: '' });
+        return;
+      }
+    }
   }
 
   // 3) JO details
@@ -839,7 +859,7 @@ function piProcessOne_(sh, m) {
   if (jos.length > 1 && payments.length > 1) review.push('Several JOs and several different references in one upload. Please upload them one JO at a time.');
 
   // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
-  for (var di = 0; di < payments.length; di++) {
+  for (var di = 0; di < payments.length && !noRef; di++) {
     var dup = piDupCheck_(payments[di].ref);
     if (dup) {
       piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
@@ -848,6 +868,10 @@ function piProcessOne_(sh, m) {
     }
   }
 
+  if (noRef) {
+    flags.push({ type: 'NoRef', text: 'NOREF: no reference number visible in the screenshot (' + payments[0].ref + ')' });
+    warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
+  }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
   var joTotal = joInfo.reduce(function (s, x) { return s + (x.amount || 0); }, 0);
   if (joInfo.length && joTotal > 0) {
@@ -865,6 +889,10 @@ function piProcessOne_(sh, m) {
     if (!pay.transactionDate) return;
     var d = new Date(String(pay.transactionDate).replace(' ', 'T'));
     if (isNaN(d.getTime())) return;
+    if (created && created.getTime() - d.getTime() > PI_DATE_GRACE_MS) {      // flag + warning only (as delivery.html): still confirmable
+      flags.push({ type: 'DateBeforeJO', text: 'DATE_BEFORE_JO: Scanned ' + pay.transactionDate + ' vs JO Created ' + Utilities.formatDate(created, 'Asia/Manila', 'yyyy-MM-dd HH:mm') });
+      warn.push('Payment date ' + pay.transactionDate + ' is earlier than the JO was created. It will be flagged.');
+    }
     var daysAgo = Math.floor((new Date().getTime() - d.getTime()) / 86400000);
     if (daysAgo >= PI_OLD_RECEIPT_DAYS) {
       flags.push({ type: 'OldReceipt', text: 'OLD_RECEIPT: Scanned ' + pay.transactionDate + ' (' + daysAgo + ' days ago)' });
@@ -1038,6 +1066,62 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     }
   });
   return { uid: uid, mode: 'new row ' + dest };
+}
+
+/** The staff member's own saved upload whose payment can be attached to more JOs. */
+function piAssocTarget_(p, sess) {
+  var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
+  if (!m) return { error: 'Upload not found.' };
+  var chat = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
+  if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
+  if (m.Status !== 'Saved') return { error: 'Confirm and save this payment first.' };
+  var pay = null; try { pay = (JSON.parse(m.Payments || '[]'))[0]; } catch (e) { /* ignore */ }
+  if (!pay || !pay.ref || /^NOREF/i.test(pay.ref)) return { error: 'This payment has no reference number to attach.' };
+  return { m: m, ref: pay.ref, amount: pay.amount, customer: String(m.Customer || chat.Customer || '') };
+}
+
+/** Same customer's JOs that were delivered and have no payment yet (the same list delivery.html uses). */
+function piAssocCandidates_(t) {
+  var url = PI_LOOKUP_URL + '?action=searchJOsForModal&mode=customerBlank&customerName=' + encodeURIComponent(t.customer);
+  var d = JSON.parse(UrlFetchApp.fetch(url, { muteHttpExceptions: true }).getContentText());
+  if (d.result !== 'success') throw new Error(d.message || 'Could not load the customer\'s JOs.');
+  var here = piParseJos_(t.m.JOs);
+  return (d.data || []).filter(function (x) { return here.indexOf(String(x.jor)) < 0; });
+}
+
+function piAssocList_(p, sess) {
+  var t = piAssocTarget_(p, sess);
+  if (t.error) return { result: 'error', error: t.error };
+  var jo = piJoBasic_(piParseJos_(t.m.JOs)[0]);
+  var items = piAssocCandidates_(t).map(function (x) {
+    return { jor: String(x.jor), customerName: x.customerName, totalAmount: x.totalAmount, jocreatedDate: x.jocreatedDate };
+  });
+  return { result: 'success', ref: t.ref, scanned: t.amount, joAmount: jo ? jo.amount : null, customer: t.customer, items: items };
+}
+
+function piAssocSave_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  PI_LOCK_HELD = true;
+  try {
+    var t = piAssocTarget_(p, sess);
+    if (t.error) return { result: 'error', error: t.error };
+    var allowed = piAssocCandidates_(t).map(function (x) { return String(x.jor); });
+    var picked = piParseJos_(p.jos).filter(function (j) { return allowed.indexOf(j) > -1; });
+    if (!picked.length) return { result: 'error', error: 'None of those JOs can be attached.' };
+    var ok = [], bad = [];
+    picked.forEach(function (j) { var e = piAssociate_(t.ref, j); if (e) bad.push(e); else ok.push(j); });
+    var now = piNowIso_();
+    if (ok.length) piAppendMsg_({ MsgID: piNewId_('S'), ChatID: t.m.ChatID, Time: now, Sender: 'System', Kind: 'system',
+      Text: sess.name + ' attached ref ' + t.ref + ' to JO ' + ok.join(', ') + '.' + (bad.length ? '\n\u26a0 Could not attach: ' + bad.join('; ') : ''), JOs: t.m.JOs });
+    var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+    var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(t.m.ChatID); })[0];
+    if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { LastActivity: now });
+    return { result: bad.length && !ok.length ? 'error' : 'success', error: bad.join('; '), attached: ok };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
 }
 
 function piAssociate_(ref, jo) {

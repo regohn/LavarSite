@@ -130,7 +130,7 @@
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
-  .post.ro .actions, .post.ro .post-f, .post.ro .th button { display: none !important; }
+  .post.ro .actions, .post.ro .post-f, .post.ro .th button, .post.ro [data-assoc] { display: none !important; }
   .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
@@ -441,6 +441,36 @@ async function loadFeed() {
   await renderFeed();
 }
 
+// "Associate additional JO": shown on a saved upload whose screenshot amount is MORE than the JO amount.
+const assoc = {};      // msgId -> { loading, err, data, picked:Set, saving }
+function assocHtml(m) {
+  const a = assoc[m.msgId];
+  if (!a) return `<div style="margin-top:6px"><button class="ghost" data-assoc="${esc(m.msgId)}">Associate additional JO</button></div>`;
+  if (a.loading) return `<div class="actions">Looking up ${esc(a.customer || "the customer")}'s delivered JOs…</div>`;
+  if (a.err) return `<div class="actions">${esc(a.err)} <button class="ghost small" data-assocx="${esc(m.msgId)}">Close</button></div>`;
+  const d = a.data, picked = Array.from(a.picked);
+  const tot = d.items.filter(i => a.picked.has(i.jor)).reduce((t, i) => t + (parseFloat(String(i.totalAmount).replace(/[^0-9.\-]/g, "")) || 0), 0);
+  const gap = d.joAmount != null ? d.scanned - d.joAmount : null;
+  return `<div class="actions"><b>Attach ref ${esc(d.ref)} to more of ${esc(d.customer)}'s delivered JOs</b>
+    <div class="hint" style="text-align:left">Screenshot ₱${Number(d.scanned).toFixed(2)}${d.joAmount != null ? " · this JO ₱" + Number(d.joAmount).toFixed(2) + " · left to cover ₱" + Number(gap).toFixed(2) : ""}${picked.length ? " · ticked ₱" + tot.toFixed(2) : ""}</div>
+    ${d.items.length ? d.items.map(i => `<label style="display:flex;gap:6px;align-items:center;margin:3px 0"><input type="checkbox" data-assocpick="${esc(m.msgId)}|${esc(i.jor)}" ${a.picked.has(i.jor) ? "checked" : ""}> JO ${esc(i.jor)} · ₱${esc(i.totalAmount)}${i.jocreatedDate ? " · " + esc(i.jocreatedDate) : ""}</label>`).join("") : "<div>No delivered JOs without a payment were found for this customer.</div>"}
+    <div class="btns"><button data-assocsave="${esc(m.msgId)}" ${picked.length && !a.saving ? "" : "disabled"}>${a.saving ? "Saving…" : "Attach selected"}</button><button class="ghost" data-assocx="${esc(m.msgId)}">Close</button></div></div>`;
+}
+async function assocOpen(msgId) {
+  assoc[msgId] = { loading: true, picked: new Set() }; renderFeed();
+  const r = await api("inboxAssocList", { uploadId: msgId }).catch(() => null);
+  if (r && r.result === "success") assoc[msgId] = { data: r, picked: new Set() };
+  else assoc[msgId] = { err: (r && r.error) || "No connection. Try again.", picked: new Set() };
+  renderFeed();
+}
+async function assocSave(msgId) {
+  const a = assoc[msgId]; if (!a || !a.data || !a.picked.size) return;
+  a.saving = true; renderFeed();
+  const r = await api("inboxAssocSave", { uploadId: msgId, jos: Array.from(a.picked).join(" ") }).catch(() => null);
+  if (r && r.result === "success") { delete assoc[msgId]; toast("Attached to JO " + (r.attached || []).join(", ") + (r.error ? ". Some failed: " + r.error : "."), 7000); loadFeed(); }
+  else { a.saving = false; toast((r && r.error) || "Could not attach. Try again.", 8000); renderFeed(); }
+}
+
 function postHtml(c, pend) {
   const cust = c.customer || customerFor(c.jos) || "";
   const st = chatStatus(c);
@@ -461,6 +491,7 @@ function postHtml(c, pend) {
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
           <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
+      if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
@@ -530,6 +561,10 @@ async function renderFeed() {
   box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
   box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
   box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
+  box.querySelectorAll("[data-assoc]").forEach(b => b.onclick = () => assocOpen(b.dataset.assoc));
+  box.querySelectorAll("[data-assocx]").forEach(b => b.onclick = () => { delete assoc[b.dataset.assocx]; renderFeed(); });
+  box.querySelectorAll("[data-assocsave]").forEach(b => b.onclick = () => assocSave(b.dataset.assocsave));
+  box.querySelectorAll("[data-assocpick]").forEach(b => b.onchange = () => { const [id, jo] = b.dataset.assocpick.split("|"); const a = assoc[id]; if (!a) return; if (b.checked) a.picked.add(jo); else a.picked.delete(jo); renderFeed(); });
   box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
   $("feedView").scrollTop = scTop;
   lazyPictures();
