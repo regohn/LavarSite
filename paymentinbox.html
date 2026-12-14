@@ -237,7 +237,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-4";
+const PAGE_VERSION = "2026-12-14-5";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -272,6 +272,7 @@ function toast(msg, ms = 4500) {
   setTimeout(() => t.remove(), ms);
 }
 function mdy(iso) { const p = new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }).split("-"); return p[1] + "/" + p[2] + "/" + p[0]; }
+function mdyShort(iso) { const d = new Date(iso); if (isNaN(d)) return ""; const p = d.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }).split("-"); return p[1] + "/" + p[2] + "/" + p[0].slice(2); }
 function fmtTime(iso) {
   if (!iso) return "";
   const d = new Date(iso); if (isNaN(d)) return "";
@@ -701,7 +702,7 @@ function renderMaster() {
     if (shut) return;
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
-      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? ` <span class="tag admin">admin</span>` : ""}</td>
+      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td title="${esc(fmtTime(x.time))}">${esc(mdyShort(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? ` <span class="tag admin">admin</span>` : ""}</td>
         <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref || x.paymentTypeLabel || "")}</td>
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
         <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? ` <small>by ${esc(x.confirmedBy)}</small>` : ""}${["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(x.status) > -1 ? ` <button class="ghost small" data-rm="${esc(x.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b;padding:0 5px;height:18px">🗑</button>` : ""}</td></tr>`;
