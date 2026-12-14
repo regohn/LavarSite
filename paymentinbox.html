@@ -130,7 +130,7 @@
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
-  .post.ro .actions, .post.ro .post-f, .post.ro .th button { display: none !important; }
+  .post.ro .actions, .post.ro .post-f, .post.ro .th button, .post.ro [data-assoc] { display: none !important; }
   .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
@@ -180,6 +180,7 @@
       <select id="mStaff"><option value="">All staff</option></select>
       <select id="mStatus"><option value="">All statuses</option></select>
       <div class="seg" id="mSeg"><button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
+      <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
@@ -353,7 +354,7 @@ function renderJoInfo() {
   box.innerHTML = list.map(j => {
     const i = joInfo[j];
     if (!i) return `<div>${esc(j)} · looking up…</div>`;
-    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the Combined list yet</div>`;
+    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · JO# Not Found (upload is not allowed)</div>`;
     return `<div><b>${esc(i.customer || "")}</b> · JO ${esc(j)}${i.amount ? " · ₱" + Number(i.amount).toFixed(2) : ""}</div>`;
   }).join("");
 }
@@ -441,6 +442,36 @@ async function loadFeed() {
   await renderFeed();
 }
 
+// "Associate additional JO": shown on a saved upload whose screenshot amount is MORE than the JO amount.
+const assoc = {};      // msgId -> { loading, err, data, picked:Set, saving }
+function assocHtml(m) {
+  const a = assoc[m.msgId];
+  if (!a) return `<div style="margin-top:6px"><button class="ghost" data-assoc="${esc(m.msgId)}">Associate additional JO</button></div>`;
+  if (a.loading) return `<div class="actions">Looking up ${esc(a.customer || "the customer")}'s delivered JOs…</div>`;
+  if (a.err) return `<div class="actions">${esc(a.err)} <button class="ghost small" data-assocx="${esc(m.msgId)}">Close</button></div>`;
+  const d = a.data, picked = Array.from(a.picked);
+  const tot = d.items.filter(i => a.picked.has(i.jor)).reduce((t, i) => t + (parseFloat(String(i.totalAmount).replace(/[^0-9.\-]/g, "")) || 0), 0);
+  const gap = d.joAmount != null ? d.scanned - d.joAmount : null;
+  return `<div class="actions"><b>Attach ref ${esc(d.ref)} to more of ${esc(d.customer)}'s delivered JOs</b>
+    <div class="hint" style="text-align:left">Screenshot ₱${Number(d.scanned).toFixed(2)}${d.joAmount != null ? " · this JO ₱" + Number(d.joAmount).toFixed(2) + " · left to cover ₱" + Number(gap).toFixed(2) : ""}${picked.length ? " · ticked ₱" + tot.toFixed(2) : ""}</div>
+    ${d.items.length ? d.items.map(i => `<label style="display:flex;gap:6px;align-items:center;margin:3px 0"><input type="checkbox" data-assocpick="${esc(m.msgId)}|${esc(i.jor)}" ${a.picked.has(i.jor) ? "checked" : ""}> JO ${esc(i.jor)} · ₱${esc(i.totalAmount)}${i.jocreatedDate ? " · " + esc(i.jocreatedDate) : ""}</label>`).join("") : "<div>No delivered JOs without a payment were found for this customer.</div>"}
+    <div class="btns"><button data-assocsave="${esc(m.msgId)}" ${picked.length && !a.saving ? "" : "disabled"}>${a.saving ? "Saving…" : "Attach selected"}</button><button class="ghost" data-assocx="${esc(m.msgId)}">Close</button></div></div>`;
+}
+async function assocOpen(msgId) {
+  assoc[msgId] = { loading: true, picked: new Set() }; renderFeed();
+  const r = await api("inboxAssocList", { uploadId: msgId }).catch(() => null);
+  if (r && r.result === "success") assoc[msgId] = { data: r, picked: new Set() };
+  else assoc[msgId] = { err: (r && r.error) || "No connection. Try again.", picked: new Set() };
+  renderFeed();
+}
+async function assocSave(msgId) {
+  const a = assoc[msgId]; if (!a || !a.data || !a.picked.size) return;
+  a.saving = true; renderFeed();
+  const r = await api("inboxAssocSave", { uploadId: msgId, jos: Array.from(a.picked).join(" ") }).catch(() => null);
+  if (r && r.result === "success") { delete assoc[msgId]; toast("Attached to JO " + (r.attached || []).join(", ") + (r.error ? ". Some failed: " + r.error : "."), 7000); loadFeed(); }
+  else { a.saving = false; toast((r && r.error) || "Could not attach. Try again.", 8000); renderFeed(); }
+}
+
 function postHtml(c, pend) {
   const cust = c.customer || customerFor(c.jos) || "";
   const st = chatStatus(c);
@@ -461,6 +492,7 @@ function postHtml(c, pend) {
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
           <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
+      if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
@@ -530,6 +562,10 @@ async function renderFeed() {
   box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
   box.querySelectorAll("[data-jo]").forEach(b => b.onclick = () => changeJo(b.dataset.jo.split("|")));
   box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => deleteChat(b.dataset.del, b));
+  box.querySelectorAll("[data-assoc]").forEach(b => b.onclick = () => assocOpen(b.dataset.assoc));
+  box.querySelectorAll("[data-assocx]").forEach(b => b.onclick = () => { delete assoc[b.dataset.assocx]; renderFeed(); });
+  box.querySelectorAll("[data-assocsave]").forEach(b => b.onclick = () => assocSave(b.dataset.assocsave));
+  box.querySelectorAll("[data-assocpick]").forEach(b => b.onchange = () => { const [id, jo] = b.dataset.assocpick.split("|"); const a = assoc[id]; if (!a) return; if (b.checked) a.picked.add(jo); else a.picked.delete(jo); renderFeed(); });
   box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
   $("feedView").scrollTop = scTop;
   lazyPictures();
@@ -554,6 +590,7 @@ async function loadMaster() {
   st.value = cs;
   renderMaster();
 }
+let mKeys = [];
 const mOpen = new Set(), mChat = {};     // upload lines opened inline (msgId) and their chats
 function mCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("pi_mcollapsed") || "[]")); } catch (e) { return new Set(); } }
 function renderMaster() {
@@ -567,6 +604,7 @@ function renderMaster() {
   const groups = {}, order = [];
   rows.forEach(x => { const g = groupOf(x.time, groupMode); if (!groups[g.key]) { groups[g.key] = { g, items: [] }; order.push(g.key); } groups[g.key].items.push(x); });
   order.sort((a, b) => (groups[a].g.sort < groups[b].g.sort ? 1 : -1));
+  mKeys = order.slice();
   const closed = mCollapsed();
   let html = "";
   order.forEach(k => {
@@ -575,7 +613,7 @@ function renderMaster() {
     if (shut) return;
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
-      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span>${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
+      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? `<br><span class="tag admin">admin</span>` : ""}${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
         <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
         <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td></tr>`;
@@ -607,6 +645,8 @@ $("masterBtn").onclick = toggleMaster;
 ["mStaff", "mStatus"].forEach(i => $(i).onchange = renderMaster);
 $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
+$("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
+$("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };
 
 async function confirmUpload(uploadId, decision, btn, note) {
   btn.disabled = true;
@@ -715,6 +755,13 @@ async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
   if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
+  const notFound = josOf(jos).filter(j => joInfo[j] && joInfo[j].found === false);
+  if (notFound.length) {                                                           // double-check with a fresh lookup before refusing
+    notFound.forEach(j => delete joInfo[j]);
+    await refreshJoInfo();
+    const still = josOf(jos).filter(j => joInfo[j] && joInfo[j].found === false);
+    if (still.length) { toast("JO# Not Found (" + still.join(", ") + ")", 7000); return; }
+  }
   const svcEl = document.querySelector('input[name="svc"]:checked'), serviceType = svcEl ? svcEl.value : "";
   if (!serviceType) { $("svcBox").classList.add("bad"); toast("Choose Delivery or In-Shop Pickup first."); return; }
   $("svcBox").classList.remove("bad");
@@ -757,6 +804,8 @@ async function flushOutbox(force) {
         items.forEach(o => { if (!o.chatId && o.jos === rec.jos) { o.chatId = r.chatId; db.put(o); } });
         api("inboxKick").catch(() => {});                                       // start reading right now
         await loadFeed();
+      } else if (r.result === "notfound") {
+        await db.del(rec.uploadId); toast(r.error || "JO# Not Found", 9000); delete joInfo[rec.jos]; loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
       } else if (r.result === "error" && /Type the JO|at least one screenshot|Choose Delivery/i.test(r.error || "")) {

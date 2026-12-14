@@ -59,6 +59,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
     if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
+    if (action === 'inboxAssocList') return piJson_(piAssocList_(p, sess));
+    if (action === 'inboxAssocSave') return piJson_(piAssocSave_(p, sess));
     if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
     if (action === 'inboxUpload') return piJson_(piUpload_(p, sess));
     if (action === 'inboxFeed') return piJson_(piFeed_(p, sess));
@@ -325,6 +327,9 @@ function piUpload_(p, sess) {
     if (!serviceType) return { result: 'error', error: 'Choose Delivery or In-Shop Pickup first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
 
+    var missing = piMissingJos_(jos);
+    if (missing.length) return { result: 'notfound', error: 'JO# Not Found (' + missing.join(', ') + ')' };
+
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var existing = piFindChatForJos_(jos, chats.rows);
     var givenChat = String(p.chatId || '');
@@ -391,6 +396,15 @@ function piUpload_(p, sess) {
 }
 
 /** Customer name (and JO total) for the JO#s typed in the page, so the staff member sees who it is before sending. */
+/** JO#s that are definitely not in the Combined list (a lookup that fails for any other reason lets the upload through). */
+function piMissingJos_(jos) {
+  var out = [];
+  jos.forEach(function (jo) {
+    try { if (!piJoBasic_(jo)) out.push(jo); } catch (e) { Logger.log('piMissingJos_ ' + jo + ': ' + e); }
+  });
+  return out;
+}
+
 function piJoInfo_(p) {
   var jos = piParseJos_(p.jos).slice(0, 5);
   var items = jos.map(function (jo) {
@@ -525,6 +539,8 @@ function piEdit_(p, sess) {
     var newJos = String(p.jos || '').trim() ? piParseJos_(p.jos) : null;
     if (newJos && newJos.join(',') !== piParseJos_(chat.JOs).join(',')) {
       if (mine.some(function (x) { return x.Status === 'Saved'; })) return { result: 'error', error: 'A payment in this chat is already saved to the Delivery tab, so the JO# cannot be changed here. Ask Sir Will.' };
+      var missingJos = piMissingJos_(newJos);
+      if (missingJos.length) return { result: 'error', error: 'JO# Not Found (' + missingJos.join(', ') + ')' };
       var other = piFindChatForJos_(newJos, chats.rows.filter(function (c) { return String(c.ChatID) !== String(chat.ChatID); }));
       if (other) return { result: 'error', error: 'JO ' + newJos.join(', ') + ' already has a chat' + (String(other.StartedBy) === String(who) ? ' of yours. Add the upload there instead.' : ' started by ' + other.StartedBy + '. Ask Sir Will.') };
       var oldJos = piParseJos_(chat.JOs).join(', ');
@@ -805,10 +821,28 @@ function piProcessOne_(sh, m) {
     payments.push({ ref: ref, amount: parseFloat(r.amount) || 0, paymentType: r.paymentType || 'G-Cash',
       transactionDate: r.transactionDate || '', fileId: r.fileId });
   });
+  var noRef = false;
   if (!payments.length) {
-    piFinish_(sh, m, 'Failed', 'I could not find a reference number in the screenshot' + (ids.length > 1 ? 's' : '') +
-      '. Please send a clearer picture with the Reference No. visible.', { AIRead: JSON.stringify(reads) });
-    return;
+    // Like delivery.html: no reference number visible -> a NOREF placeholder is allowed (flagged), as long as a payment was read at all.
+    var r0 = reads[0] || {};
+    if (!(parseFloat(r0.amount) > 0)) {
+      piFinish_(sh, m, 'Failed', 'I could not read a payment in the screenshot. Please send a clearer picture of the payment.', { AIRead: JSON.stringify(reads) });
+      return;
+    }
+    noRef = true;
+    payments.push({ ref: 'NOREF-' + piNewId_('').slice(-8).toUpperCase(), amount: parseFloat(r0.amount) || 0, paymentType: r0.paymentType || 'G-Cash',
+      transactionDate: r0.transactionDate || '', fileId: r0.fileId });
+  }
+
+  // Reference format: digits only, 6 to 50 (a NOREF placeholder is exempt)
+  if (!noRef) {
+    for (var fi = 0; fi < payments.length; fi++) {
+      if (!/^\d{6,50}$/.test(payments[fi].ref)) {
+        piFinish_(sh, m, 'Rejected', 'Reference # "' + payments[fi].ref + '" is not valid. It must be numbers only, 6 to 50 digits.\nUpload not allowed. Nothing was saved. Send a clearer screenshot.',
+          { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), LastError: '' });
+        return;
+      }
+    }
   }
 
   // 3) JO details
@@ -824,14 +858,20 @@ function piProcessOne_(sh, m) {
   // 4) checks
   if (jos.length > 1 && payments.length > 1) review.push('Several JOs and several different references in one upload. Please upload them one JO at a time.');
 
-  payments.forEach(function (pay) {
-    var dup = piDupCheck_(pay.ref);
+  // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
+  for (var di = 0; di < payments.length && !noRef; di++) {
+    var dup = piDupCheck_(payments[di].ref);
     if (dup) {
-      flags.push({ type: 'DuplicateRef', text: 'DUPLICATE_REF: ' + pay.ref + ' already used on JO ' + dup.jor });
-      review.push('Ref ' + pay.ref + ' is already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') + '. It was not saved and is flagged.');
+      piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
+        '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
+      return;
     }
-  });
+  }
 
+  if (noRef) {
+    flags.push({ type: 'NoRef', text: 'NOREF: no reference number visible in the screenshot (' + payments[0].ref + ')' });
+    warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
+  }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
   var joTotal = joInfo.reduce(function (s, x) { return s + (x.amount || 0); }, 0);
   if (joInfo.length && joTotal > 0) {
@@ -849,9 +889,9 @@ function piProcessOne_(sh, m) {
     if (!pay.transactionDate) return;
     var d = new Date(String(pay.transactionDate).replace(' ', 'T'));
     if (isNaN(d.getTime())) return;
-    if (created && created.getTime() - d.getTime() > PI_DATE_GRACE_MS) {
+    if (created && created.getTime() - d.getTime() > PI_DATE_GRACE_MS) {      // flag + warning only (as delivery.html): still confirmable
       flags.push({ type: 'DateBeforeJO', text: 'DATE_BEFORE_JO: Scanned ' + pay.transactionDate + ' vs JO Created ' + Utilities.formatDate(created, 'Asia/Manila', 'yyyy-MM-dd HH:mm') });
-      review.push('Payment date ' + pay.transactionDate + ' is earlier than the JO was created.');
+      warn.push('Payment date ' + pay.transactionDate + ' is earlier than the JO was created. It will be flagged.');
     }
     var daysAgo = Math.floor((new Date().getTime() - d.getTime()) / 86400000);
     if (daysAgo >= PI_OLD_RECEIPT_DAYS) {
@@ -1028,6 +1068,62 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   return { uid: uid, mode: 'new row ' + dest };
 }
 
+/** The staff member's own saved upload whose payment can be attached to more JOs. */
+function piAssocTarget_(p, sess) {
+  var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
+  if (!m) return { error: 'Upload not found.' };
+  var chat = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
+  if (!chat || String(chat.StartedBy) !== String(sess.name) || String(chat.Status) === 'Deleted') return { error: 'Upload not found.' };
+  if (m.Status !== 'Saved') return { error: 'Confirm and save this payment first.' };
+  var pay = null; try { pay = (JSON.parse(m.Payments || '[]'))[0]; } catch (e) { /* ignore */ }
+  if (!pay || !pay.ref || /^NOREF/i.test(pay.ref)) return { error: 'This payment has no reference number to attach.' };
+  return { m: m, ref: pay.ref, amount: pay.amount, customer: String(m.Customer || chat.Customer || '') };
+}
+
+/** Same customer's JOs that were delivered and have no payment yet (the same list delivery.html uses). */
+function piAssocCandidates_(t) {
+  var url = PI_LOOKUP_URL + '?action=searchJOsForModal&mode=customerBlank&customerName=' + encodeURIComponent(t.customer);
+  var d = JSON.parse(UrlFetchApp.fetch(url, { muteHttpExceptions: true }).getContentText());
+  if (d.result !== 'success') throw new Error(d.message || 'Could not load the customer\'s JOs.');
+  var here = piParseJos_(t.m.JOs);
+  return (d.data || []).filter(function (x) { return here.indexOf(String(x.jor)) < 0; });
+}
+
+function piAssocList_(p, sess) {
+  var t = piAssocTarget_(p, sess);
+  if (t.error) return { result: 'error', error: t.error };
+  var jo = piJoBasic_(piParseJos_(t.m.JOs)[0]);
+  var items = piAssocCandidates_(t).map(function (x) {
+    return { jor: String(x.jor), customerName: x.customerName, totalAmount: x.totalAmount, jocreatedDate: x.jocreatedDate };
+  });
+  return { result: 'success', ref: t.ref, scanned: t.amount, joAmount: jo ? jo.amount : null, customer: t.customer, items: items };
+}
+
+function piAssocSave_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  PI_LOCK_HELD = true;
+  try {
+    var t = piAssocTarget_(p, sess);
+    if (t.error) return { result: 'error', error: t.error };
+    var allowed = piAssocCandidates_(t).map(function (x) { return String(x.jor); });
+    var picked = piParseJos_(p.jos).filter(function (j) { return allowed.indexOf(j) > -1; });
+    if (!picked.length) return { result: 'error', error: 'None of those JOs can be attached.' };
+    var ok = [], bad = [];
+    picked.forEach(function (j) { var e = piAssociate_(t.ref, j); if (e) bad.push(e); else ok.push(j); });
+    var now = piNowIso_();
+    if (ok.length) piAppendMsg_({ MsgID: piNewId_('S'), ChatID: t.m.ChatID, Time: now, Sender: 'System', Kind: 'system',
+      Text: sess.name + ' attached ref ' + t.ref + ' to JO ' + ok.join(', ') + '.' + (bad.length ? '\n\u26a0 Could not attach: ' + bad.join('; ') : ''), JOs: t.m.JOs });
+    var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+    var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(t.m.ChatID); })[0];
+    if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { LastActivity: now });
+    return { result: bad.length && !ok.length ? 'error' : 'success', error: bad.join('; '), attached: ok };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
+}
+
 function piAssociate_(ref, jo) {
   try {
     var r = UrlFetchApp.fetch(PI_LOOKUP_URL + '?action=associateGcash&lookupGcashRef=' + encodeURIComponent(ref) + '&lookupJoNum=' + encodeURIComponent(jo), { muteHttpExceptions: true });
@@ -1047,7 +1143,7 @@ function piSave_(sh, m, who, viaReview) {
   if (!viaReview) {
     for (var i = 0; i < payments.length; i++) {
       var dup = piDupCheck_(payments[i].ref);
-      if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Sent to Sir Will to review.', review: true };
+      if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
     }
   }
   var fileIds = String(m.PictureIDs).split(',').filter(String);
@@ -1092,7 +1188,7 @@ function piConfirm_(p, sess) {
 
     var res = piSave_(rows.sheet, m, sess.name, false);
     if (!res.ok) {
-      if (res.review) piFinish_(rows.sheet, m, 'NeedsReview', res.text, {});
+      if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
       return { result: 'error', error: res.text };
     }
     piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
@@ -1219,4 +1315,52 @@ function inboxDailyEmail() {
     return '- ' + label + ' \u00b7 JO ' + m.JOs + ' \u00b7 ' + m.Sender + ' \u00b7 ' + piIso_(m.Time);
   });
   MailApp.sendEmail(to, 'Payment Inbox: ' + items.length + ' item(s) need you', lines.join('\n') + '\n\nOpen the Payment Inbox review list in the Payments Portal to decide.');
+}
+
+// ------------------------------------------------------------------
+//  ONE-TIME CLEANUP (run from the editor): old "Needs Sir Will" uploads re-checked under the new rules.
+//    - only reason = payment date before the JO was created  -> "Please confirm" (ReadyToConfirm), warning only
+//    - a reason = ref already used on another JO              -> Rejected
+//    - anything else                                          -> left alone
+//  Touches only the Status of the upload (and its chat) plus one system note in the chat. Nothing in the Delivery tab.
+//  Writes every row it looked at to the tab "InboxCleanupLog".
+//  inboxCleanupPreview() lists without changing anything; inboxCleanupOldReviews() applies it.
+// ------------------------------------------------------------------
+function inboxCleanupPreview() { return piCleanup_(false); }
+function inboxCleanupOldReviews() { return piCleanup_(true); }
+
+function piCleanup_(apply) {
+  var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+  var lastReview = {};      // ChatID -> text of the latest "Sir Will needs to look at this first" system note
+  msgs.rows.forEach(function (m) {
+    if (m.Kind === 'system' && String(m.Text).indexOf('Sir Will needs to look at this first') > -1) lastReview[String(m.ChatID)] = String(m.Text);
+  });
+  var log = [['When', 'JO', 'Uploaded by', 'Old status', 'Reasons found', 'Action', 'Applied']];
+  var now = piNowIso_();
+  msgs.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status !== 'NeedsReview') return;
+    var text = lastReview[String(m.ChatID)] || '';
+    var reasons = text.indexOf('Sir Will needs to look at this first:') > -1 ? text.split('Sir Will needs to look at this first:')[1].split('\n- ').map(function (x) { return x.replace(/^\s*-\s*/, '').trim(); }).filter(String) : [];
+    var action = 'left alone';
+    var dup = reasons.some(function (r) { return /already used on JO/i.test(r); });
+    var dateOnly = reasons.length > 0 && reasons.every(function (r) { return /earlier than the JO was created/i.test(r); });
+    if (dup) action = 'Rejected';
+    else if (dateOnly) action = 'ReadyToConfirm';
+    if (apply && action !== 'left alone') {
+      var note = action === 'Rejected'
+        ? 'Re-checked under the new rules: this ref was already used on another JO, so the upload is Rejected. Nothing was saved.'
+        : 'Re-checked under the new rules: the payment date earlier than the JO is now only a warning. Please press Confirm or Not right.';
+      piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: action });
+      var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+      if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: action, LastActivity: now, LastText: note });
+      piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: action });
+    }
+    log.push([now, String(m.JOs), String(m.Sender), 'NeedsReview', reasons.join(' | ') || '(no reason text found)', action, apply && action !== 'left alone' ? 'yes' : 'no']);
+  });
+  var ss = piSs_();
+  var sh = ss.getSheetByName('InboxCleanupLog') || ss.insertSheet('InboxCleanupLog');
+  sh.clear(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
+  Logger.log((apply ? 'APPLIED' : 'PREVIEW') + ': ' + (log.length - 1) + ' Needs Sir Will rows looked at. See tab InboxCleanupLog.\n' + log.slice(1).map(function (r) { return r.join(' · '); }).join('\n'));
+  return log.length - 1;
 }
