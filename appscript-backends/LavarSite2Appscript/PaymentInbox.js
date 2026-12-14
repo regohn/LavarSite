@@ -1316,3 +1316,51 @@ function inboxDailyEmail() {
   });
   MailApp.sendEmail(to, 'Payment Inbox: ' + items.length + ' item(s) need you', lines.join('\n') + '\n\nOpen the Payment Inbox review list in the Payments Portal to decide.');
 }
+
+// ------------------------------------------------------------------
+//  ONE-TIME CLEANUP (run from the editor): old "Needs Sir Will" uploads re-checked under the new rules.
+//    - only reason = payment date before the JO was created  -> "Please confirm" (ReadyToConfirm), warning only
+//    - a reason = ref already used on another JO              -> Rejected
+//    - anything else                                          -> left alone
+//  Touches only the Status of the upload (and its chat) plus one system note in the chat. Nothing in the Delivery tab.
+//  Writes every row it looked at to the tab "InboxCleanupLog".
+//  inboxCleanupPreview() lists without changing anything; inboxCleanupOldReviews() applies it.
+// ------------------------------------------------------------------
+function inboxCleanupPreview() { return piCleanup_(false); }
+function inboxCleanupOldReviews() { return piCleanup_(true); }
+
+function piCleanup_(apply) {
+  var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+  var lastReview = {};      // ChatID -> text of the latest "Sir Will needs to look at this first" system note
+  msgs.rows.forEach(function (m) {
+    if (m.Kind === 'system' && String(m.Text).indexOf('Sir Will needs to look at this first') > -1) lastReview[String(m.ChatID)] = String(m.Text);
+  });
+  var log = [['When', 'JO', 'Uploaded by', 'Old status', 'Reasons found', 'Action', 'Applied']];
+  var now = piNowIso_();
+  msgs.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status !== 'NeedsReview') return;
+    var text = lastReview[String(m.ChatID)] || '';
+    var reasons = text.indexOf('Sir Will needs to look at this first:') > -1 ? text.split('Sir Will needs to look at this first:')[1].split('\n- ').map(function (x) { return x.replace(/^\s*-\s*/, '').trim(); }).filter(String) : [];
+    var action = 'left alone';
+    var dup = reasons.some(function (r) { return /already used on JO/i.test(r); });
+    var dateOnly = reasons.length > 0 && reasons.every(function (r) { return /earlier than the JO was created/i.test(r); });
+    if (dup) action = 'Rejected';
+    else if (dateOnly) action = 'ReadyToConfirm';
+    if (apply && action !== 'left alone') {
+      var note = action === 'Rejected'
+        ? 'Re-checked under the new rules: this ref was already used on another JO, so the upload is Rejected. Nothing was saved.'
+        : 'Re-checked under the new rules: the payment date earlier than the JO is now only a warning. Please press Confirm or Not right.';
+      piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: action });
+      var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+      if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: action, LastActivity: now, LastText: note });
+      piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: action });
+    }
+    log.push([now, String(m.JOs), String(m.Sender), 'NeedsReview', reasons.join(' | ') || '(no reason text found)', action, apply && action !== 'left alone' ? 'yes' : 'no']);
+  });
+  var ss = piSs_();
+  var sh = ss.getSheetByName('InboxCleanupLog') || ss.insertSheet('InboxCleanupLog');
+  sh.clear(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
+  Logger.log((apply ? 'APPLIED' : 'PREVIEW') + ': ' + (log.length - 1) + ' Needs Sir Will rows looked at. See tab InboxCleanupLog.\n' + log.slice(1).map(function (r) { return r.join(' · '); }).join('\n'));
+  return log.length - 1;
+}
