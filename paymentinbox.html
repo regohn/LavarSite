@@ -205,7 +205,7 @@
       <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
       <input id="mCust" type="text" list="mCustList" placeholder="Customer" style="max-width:150px" /><datalist id="mCustList"></datalist>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
-      <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="mHist" checked> Delivery tab history</label>
+      <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="mHist"> Include deliveries from previous tool</label><span id="mHistNote" class="hint" style="margin:0">Deliveries made in new tool</span>
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
     <table class="mtable">
@@ -243,7 +243,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-12";
+const PAGE_VERSION = "2026-12-14-13";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -779,7 +779,7 @@ $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode 
 $("mHead").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.s; mSort = { key: k, dir: mSort.key === k ? -mSort.dir : (k === "time" || k === "amount" ? -1 : 1) }; renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
 $("mCust").addEventListener("input", renderMaster);
-$("mHist").onchange = () => loadMaster();
+$("mHist").onchange = () => { $("mHistNote").classList.toggle("hidden", $("mHist").checked); loadMaster(); };
 $("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
 $("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };
 
