@@ -223,7 +223,7 @@ function piMaster_(p, sess) {
   if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
   var types = {};
   var pins = piReadAll_(PI_TAB_PINS, PI_PIN_HEADERS).rows;
-  pins.forEach(function (r) { var n = String(r.Name || '').trim(); if (n) types[n] = piUserType_(r.UserType); });
+  pins.forEach(function (r) { var n = String(r.Username || r.Name || '').trim(); if (n) types[n] = piUserType_(r.UserType); });
   var chats = {};
   piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
   var rows = [];
