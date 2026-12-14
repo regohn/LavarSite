@@ -448,7 +448,9 @@ function piMs_(v) {
 
 /** Everything the page shows, in one call: the staff member's chats (newest activity first) with all their messages. */
 function piFeed_(p, sess) {
+  var adminOne = sess.userType === 'admin' && p.chatId ? String(p.chatId) : '';   // admin opening any one chat from the Master view
   var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) {
+    if (adminOne) return String(c.ChatID) === adminOne && String(c.Status) !== 'Deleted';
     return String(c.StartedBy) === String(sess.name) && String(c.Status) !== 'Deleted';
   });
   var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows;
