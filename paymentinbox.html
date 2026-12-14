@@ -204,7 +204,7 @@
       <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
       <input id="mCust" type="text" list="mCustList" placeholder="Customer" style="max-width:150px" /><datalist id="mCustList"></datalist>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
-      <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="mHist"> Delivery tab history</label>
+      <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="mHist" checked> Delivery tab history</label>
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
     <table class="mtable">
@@ -242,7 +242,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-10";
+const PAGE_VERSION = "2026-12-14-11";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -687,13 +687,13 @@ async function renderFeed() {
 // ====================================================================
 //  Master view (admin only, read only)
 // ====================================================================
-let masterRows = [], chatRows = [], masterOn = false, masterDiag = null, histRows = [];
+let masterRows = [], chatRows = [], masterOn = false, masterDiag = null, histRows = [], histDiag = null;
 async function loadMaster() {
   refreshCounts();
   const r = await api("inboxMaster").catch(() => null);
   if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
   bump(); chatRows = r.rows || []; masterDiag = r.diag || null;
-  if ($("mHist").checked) { const h = await api("inboxMasterHistory").catch(() => null); histRows = h && h.result === "success" ? h.rows : (toast((h && h.error) || "Could not load the Delivery tab history."), []); } else histRows = [];
+  if ($("mHist").checked) { const h = await api("inboxMasterHistory").catch(() => null); histDiag = h && h.diag || null; histRows = h && h.result === "success" ? h.rows : (toast((h && h.error) || "Could not load the Delivery tab history. Reload the page and try again.", 8000), []); } else { histRows = []; histDiag = null; }
   masterRows = chatRows.concat(histRows);
   const sel = $("mStaff"), cur = sel.value;
   sel.innerHTML = '<option value="">All staff</option>' + Array.from(new Set((r.staff || []).concat(histRows.map(x => x.uploader).filter(Boolean)))).sort().map(n => `<option>${esc(n)}</option>`).join("");
@@ -722,7 +722,7 @@ function renderMaster() {
   const rows = masterRows.filter(x => (!who || x.uploader === who) && (!stat || x.status === stat) &&
     (!cust || String(x.customer || "").toLowerCase().indexOf(cust) > -1) &&
     (!q || (x.jos + " " + x.customer + " " + x.ref + " " + x.uploader).toLowerCase().indexOf(q) > -1));
-  $("mCount").textContent = rows.length + " of " + masterRows.length;
+  $("mCount").textContent = rows.length + " of " + masterRows.length + (histDiag ? " · history: " + histRows.length + " delivery record" + (histRows.length === 1 ? "" : "s") + " (checked " + histDiag.read + ", " + histDiag.byTool + " already in chat)" : "");
   if (masterDiag) $("mEmpty").textContent = "No uploads match. (Sheet has " + masterDiag.uploads + " uploads in " + masterDiag.chats + " chats; " + masterDiag.deleted + " deleted, " + masterDiag.noChat + " without a chat.)";
   $("mEmpty").classList.toggle("hidden", rows.length > 0);
   $("mSeg").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.g === groupMode));

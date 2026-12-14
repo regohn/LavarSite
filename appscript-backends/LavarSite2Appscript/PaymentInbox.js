@@ -564,20 +564,30 @@ function piMasterHistory_(p, sess) {
   var firstRow = Math.max(2, lastRow - LIMIT + 1);
   if (lastRow < 2) return { result: 'success', rows: [], total: 0 };
   var vals = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!A' + firstRow + ':' + L(hdr.length - 1) + lastRow).values || [];
-  var rows = [];
+  var rows = [], diag = { read: vals.length, noJo: 0, byTool: 0, noDate: 0, firstRow: firstRow, lastRow: lastRow, jorCol: jorIdx + 1 };
   vals.forEach(function (r, k) {
     var at = function (n) { var i = ix(n); return i > -1 && r[i] !== undefined ? String(r[i]).trim() : ''; };
     var jo = at('jor');
-    if (!jo) return;
-    if (at('toolname') === PI_TOOL_NAME) return;                  // already listed as a chat upload
-    var d = new Date(at('timestamp')), time = isNaN(d.getTime()) ? '' : piIso_(d);
+    if (!jo) { diag.noJo++; return; }
+    if (at('toolname') === PI_TOOL_NAME) { diag.byTool++; return; }                  // already listed as a chat upload
+    var ts = at('timestamp'), d = new Date(ts);
+    if (isNaN(d.getTime())) {                                     // "M/d/yyyy H:mm:ss" read as Manila time
+      var mm = ts.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i);
+      if (mm) {
+        var hh = parseInt(mm[4] || '0', 10); if (mm[7]) { hh = hh % 12 + (/pm/i.test(mm[7]) ? 12 : 0); }
+        d = new Date(Date.UTC(parseInt(mm[3], 10), parseInt(mm[1], 10) - 1, parseInt(mm[2], 10), hh - 8, parseInt(mm[5] || '0', 10), parseInt(mm[6] || '0', 10)));
+      }
+    }
+    var time = isNaN(d.getTime()) ? '' : piIso_(d);
+    if (!time) diag.noDate++;
     var amt = parseFloat(String(at('gcashtransamount')).replace(/[^0-9.\-]/g, ''));
     rows.push({ msgId: 'H' + (firstRow + k), time: time, timeText: at('timestamp'), uploader: at('deliverystaff'), userType: 'staff', jos: jo,
       customer: at('customername'), ref: at('gcashinfo'), amount: isNaN(amt) ? null : amt, paymentType: at('paymenttype'),
       paymentTypeLabel: piPayLabel_(at('paymenttype')), serviceType: at('servicetype'), status: 'History', confirmedBy: '', note: at('comments'),
       pictures: [at('media'), at('media2'), at('media3')].filter(function (u) { return /^https?:\/\//.test(u); }), hist: true });
   });
-  return { result: 'success', rows: rows.reverse(), total: colLen, shown: vals.length };
+  diag.shown = rows.length;
+  return { result: 'success', rows: rows.reverse(), total: colLen, shown: vals.length, diag: diag };
 }
 
 /** The admin adds a comment to any upload (also a saved one). Comments are kept on the upload row with who and when. */
