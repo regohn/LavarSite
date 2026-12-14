@@ -232,6 +232,19 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
+const PAGE_VERSION = "2026-12-14-3";
+// An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
+async function checkVersion() {
+  try {
+    const t = await (await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" })).text();
+    const m = t.match(/const PAGE_VERSION = "([^"]+)"/);
+    if (m && m[1] !== PAGE_VERSION) {
+      if (sessionStorage.getItem("pi_reloaded") !== m[1]) { sessionStorage.setItem("pi_reloaded", m[1]); location.replace(location.pathname + "?v=" + encodeURIComponent(m[1])); return; }
+      const bar = document.getElementById("netBar"); bar.textContent = "A newer version of this page is available. Close it and open it again."; bar.classList.remove("hidden");
+    }
+  } catch (e) { /* offline: try later */ }
+}
+checkVersion(); setInterval(checkVersion, 300000);
 const INBOX_URL = "https://script.google.com/macros/s/AKfycbz0JBUrLNAj5kExsCSnOcRGuuHTrMhJfjdCNsTUuOOnSRbUCq1F63dZ95u-S8eXyO-b/exec";
 const STATUS_LABEL = {
   Sending: "Sending", Waiting: "Waiting for signal", Queued: "Received, waiting to be read", Reading: "Reading the screenshot",
@@ -281,11 +294,12 @@ async function api(action, fields = {}) {
   const timer = setTimeout(() => ctl.abort(), 90000);
   try {
     const res = await fetch(INBOX_URL, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal });
-    const data = await res.json();
+    let data;
+    try { data = await res.json(); } catch (je) { netOk = true; const se = new Error("server"); se.server = true; throw se; }   // the server answered, but not with data (busy / error page)
     netOk = true;
     if (data.result === "auth") { logout(true); }
     return data;
-  } catch (e) { netOk = false; throw e; }
+  } catch (e) { if (!e.server) netOk = false; throw e; }
   finally { clearTimeout(timer); }
 }
 
@@ -398,13 +412,15 @@ async function refreshJoInfo() {
 // ====================================================================
 let netOk = true;
 async function updateBanner() {
-  const pend = (await db.all()).length;
+  const allp = await db.all(), pend = allp.filter(x => !x.rejected).length, rej = allp.length - pend;
   const bar = $("netBar");
   if (!netOk || !navigator.onLine) {
     bar.textContent = "No connection. " + (pend ? pend + " upload(s) are saved on this phone and will send by themselves." : "Trying again…");
     bar.classList.remove("hidden");
   } else if (pend) {
     bar.textContent = pend + " upload(s) sending…"; bar.classList.remove("hidden");
+  } else if (rej) {
+    bar.textContent = rej + " upload(s) were not sent. See the reason in the feed."; bar.classList.remove("hidden");
   } else bar.classList.add("hidden");
 }
 function cacheSet(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -529,7 +545,7 @@ function postHtml(c, pend) {
     const sending = sendingId === p.uploadId && navigator.onLine;
     html += `<div class="item"><div class="meta">${esc(session ? session.name : "")} · now</div>
       <div class="thumbs">${p.files.map(f => f.url ? `<img src="${f.url}" alt="">` : `<div class="pdf">PDF</div>`).join("")}</div>${p.note ? `<div class="txt">${esc(p.note)}</div>` : ""}
-      <span class="chip Sending">${sending ? "Sending…" : "Waiting for signal, will keep trying"}</span>${p.lastError ? `<div class="meta">${esc(p.lastError)}</div>` : ""}</div>`;
+      ${p.rejected ? `<span class="chip Failed">Not sent</span><div class="meta" style="color:#c0392b">${esc(p.rejected)}</div><button class="ghost small" data-prm="${esc(p.uploadId)}">Remove</button>` : `<span class="chip Sending">${sending ? "Sending…" : (p.lastError ? "Trying again" : "Waiting for signal, will keep trying")}</span>${p.lastError ? `<div class="meta">${esc(p.lastError)}</div>` : ""}`}</div>`;
   });
   if (reading) html += `<div class="item sys typing">Reading the screenshot <span class="dots"><i></i><i></i><i></i></span></div>`;
   html += `</div><div class="post-f">`;
@@ -545,6 +561,7 @@ function postHtml(c, pend) {
 }
 
 function wireActions(box) {
+  box.querySelectorAll("[data-prm]").forEach(b => b.onclick = async () => { await db.del(b.dataset.prm); updateBanner(); renderFeed(); });
   box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
   box.querySelectorAll("[data-no]").forEach(b => b.onclick = () => { const note = prompt("What is not right? (optional)"); if (note === null) return; confirmUpload(b.dataset.no, "reject", b, note); });
   box.querySelectorAll("[data-rep]").forEach(b => b.onclick = () => { editTarget = b.dataset.rep.split("|"); $("editInput").click(); });
@@ -851,6 +868,7 @@ async function flushOutbox(force) {
     let items = (await db.all()).sort((a, b) => a.createdAt - b.createdAt);
     while (items.length) {
       const rec = items.shift();
+      if (rec.rejected) continue;                                              // the server said no: it stays visible with the reason until removed
       if (!force && rec.nextTry && rec.nextTry > Date.now()) break;          // not time to retry yet: keep order
       const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length, serviceType: rec.serviceType || "", paymentType: rec.paymentType || "" };
       rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
@@ -859,7 +877,7 @@ async function flushOutbox(force) {
       let r;
       try { r = await api("inboxUpload", fields); }
       catch (e) {                                                              // no signal / weak signal: keep it and keep trying
-        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "";
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = e && e.server ? "The server had a problem and did not answer properly. Trying again…" : "";
         await db.put(rec); sendingId = null; break;
       }
       sendingId = null;
@@ -874,10 +892,10 @@ async function flushOutbox(force) {
         await db.del(rec.uploadId); toast(r.error || "JO# Not Found", 9000); delete joInfo[rec.jos]; loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
-      } else if (r.result === "error" && /Type the JO|payment screenshot|Choose Delivery|Choose a payment/i.test(r.error || "")) {
-        await db.del(rec.uploadId); toast(r.error, 7000);
-      } else {                                                                 // any other server hiccup: never throw the upload away
-        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "Server busy, trying again…";
+      } else if (r.result === "error") {                                       // the server refused it for a real reason: show it, stop retrying, keep the pictures
+        rec.rejected = r.error || "The server refused this upload."; rec.lastError = ""; await db.put(rec); toast(rec.rejected, 9000);
+      } else {                                                                 // any other answer: never throw the upload away
+        rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "The server answered with an unexpected reply. Trying again…";
         await db.put(rec); break;
       }
     }
