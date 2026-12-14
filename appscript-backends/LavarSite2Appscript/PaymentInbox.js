@@ -1,7 +1,7 @@
 /**
  * PAYMENT INBOX  (chat-style upload page: paymentinbox.html)
  *
- * Staff log in with a PIN, upload GCash / bank screenshots with a JO# as a message,
+ * Staff log in with a username and password, upload GCash / bank screenshots with a JO# as a message,
  * the server reads them in the background (same Gemini reader as delivery.html),
  * runs the same checks, then the staff member confirms before anything is saved
  * to the Delivery tab.
@@ -11,12 +11,12 @@
  *
  * Sheets (in the spreadsheet whose id is Script Property "key" = LavarSiteDb2_Pickup),
  * all created automatically by inboxSetup():
- *   StaffPins     Name | New PIN (type here) | PinHash | Active
+ *   StaffPins     Username | Password (plain text) | old PIN hash (ignored) | Active | UserType
  *   PaymentChats  one row per chat (one chat per JO)
  *   PaymentInbox  one row per chat message (staff uploads and system replies)
  *
  * ONE-TIME SETUP (Willmar): run inboxSetup() once from the Apps Script editor and accept
- * the permission prompt. Then type staff names + PINs in the StaffPins tab.
+ * the permission prompt. Then type usernames + passwords in the StaffPins tab.
  */
 
 var PI_TAB_DELIVERY = 'Delivery';
@@ -24,7 +24,7 @@ var PI_PARENT_FOLDER = '1L_Me8mQr0M6qNje1OkLgd8mx5FRrYpyr';   // same Drive fold
 var PI_TAB_PINS = 'StaffPins';
 var PI_TAB_CHATS = 'PaymentChats';
 var PI_TAB_MSGS = 'PaymentInbox';
-var PI_PIN_HEADERS = ['Name', 'New PIN (type here)', 'PinHash', 'Active', 'UserType'];   // UserType: staff (default) or admin (can open the Master view)
+var PI_PIN_HEADERS = ['Username', 'Password', 'Old PIN hash (not used, delete)', 'Active', 'UserType'];   // UserType: staff (default) or admin (can open the Master view)
 var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'LastActivity', 'Status', 'LastText', 'DeletedAt', 'DeletedBy'];
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
@@ -53,6 +53,7 @@ function paymentInboxPost_(e) {
   var action = p.action;
   try {
     if (action === 'inboxLogin') return piJson_(piLogin_(p));
+    if (action === 'inboxLoginNames') return piJson_(piLoginNames_());
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
@@ -103,7 +104,7 @@ function inboxSetup() {
   if (!has) ScriptApp.newTrigger('processInboxSafety').timeBased().everyMinutes(15).create();
   var hasDaily = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'inboxDailyEmail'; });
   if (!hasDaily) ScriptApp.newTrigger('inboxDailyEmail').timeBased().atHour(21).everyDays(1).inTimezone('Asia/Manila').create();
-  Logger.log('Payment Inbox is ready. Add staff names + PINs in the StaffPins tab.');
+  Logger.log('Payment Inbox is ready. Add usernames + passwords in the StaffPins tab (columns A and B).');
 }
 
 function piSs_() {
@@ -147,21 +148,29 @@ function piHash_(pin, name) {
   return raw.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
 }
 
-/** Turns any PIN typed in column B into a hash in column C and clears the plain PIN. */
-function piHashNewPins_() {
+/** Column headers of the StaffPins tab follow the current layout (A username, B password in plain text, E user type). */
+function piLoginHeaders_() {
   var sh = piSheet_(PI_TAB_PINS, PI_PIN_HEADERS);
+  var cur = sh.getRange(1, 1, 1, PI_PIN_HEADERS.length).getValues()[0];
+  if (cur.join('|') !== PI_PIN_HEADERS.join('|')) sh.getRange(1, 1, 1, PI_PIN_HEADERS.length).setValues([PI_PIN_HEADERS]).setFontWeight('bold');
+  sh.getRange('B:B').setNumberFormat('@');
+  return sh;
+}
+
+/** The unique usernames for the login dropdown (active, with a password set). Names only. */
+function piLoginNames_() {
+  var sh = piLoginHeaders_();
   var last = sh.getLastRow();
-  if (last < 2) return;
-  var vals = sh.getRange(2, 1, last - 1, 4).getValues();
-  for (var i = 0; i < vals.length; i++) {
-    var name = String(vals[i][0] || '').trim();
-    var pin = String(vals[i][1] || '').trim();
-    if (name && pin) {
-      sh.getRange(i + 2, 3).setValue(piHash_(pin, name));
-      sh.getRange(i + 2, 2).setValue('');
-      if (String(vals[i][3]).trim() === '') sh.getRange(i + 2, 4).setValue('yes');
-    }
+  var names = [];
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, 4).getValues().forEach(function (r) {
+      var n = String(r[0] || '').trim();
+      var hasPw = String(r[1] === undefined ? '' : r[1]) !== '' || String(r[2] || '').trim() !== '';   // an old PIN hash still counts until a password is typed
+      if (n && hasPw && String(r[3] || '').trim().toLowerCase() !== 'no' && names.indexOf(n) < 0) names.push(n);
+    });
   }
+  names.sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; });
+  return { result: 'success', names: names };
 }
 
 function piLogin_(p) {
@@ -169,26 +178,36 @@ function piLogin_(p) {
   var dev = String(p.deviceId || 'unknown').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
   var failKey = 'pi_fail_' + dev;
   var fails = parseInt(cache.get(failKey) || '0', 10);
-  if (fails >= 5) return { result: 'locked', error: 'Too many wrong PINs. Try again in 10 minutes.' };
+  if (fails >= 5) return { result: 'locked', error: 'Too many wrong tries. Try again in 10 minutes.' };
 
-  piHashNewPins_();
-  var pin = String(p.pin || '').trim();
-  if (!pin) return { result: 'error', error: 'Enter your PIN.' };
-  var sh = piSheet_(PI_TAB_PINS, PI_PIN_HEADERS);
+  var username = String(p.username || '').trim();
+  var password = String(p.password === undefined ? '' : p.password);
+  var legacyPin = String(p.pin || '').trim();            // an older cached page that still sends only a PIN
+  if (!legacyPin && (!username || !password)) return { result: 'error', error: 'Choose your name and type your password.' };
+  var userKey = 'pi_ufail_' + username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+  if (username && parseInt(cache.get(userKey) || '0', 10) >= 10) return { result: 'locked', error: 'Too many wrong tries for this name. Try again in 10 minutes.' };
+
+  var sh = piLoginHeaders_();
   var last = sh.getLastRow();
   var name = null, userType = 'staff';
   if (last >= 2) {
     var vals = sh.getRange(2, 1, last - 1, 5).getValues();
     for (var i = 0; i < vals.length; i++) {
       var n = String(vals[i][0] || '').trim();
+      var pw = String(vals[i][1] === undefined ? '' : vals[i][1]);
       var h = String(vals[i][2] || '').trim();
       var active = String(vals[i][3] || '').trim().toLowerCase();
-      if (n && h && active !== 'no' && h === piHash_(pin, n)) { name = n; userType = piUserType_(vals[i][4]); break; }
+      if (!n || active === 'no') continue;
+      var ok = false;
+      if (username) ok = n === username && pw !== '' && pw === password;
+      else ok = pw === '' && h !== '' && h === piHash_(legacyPin, n);           // legacy: only for people who have no password yet
+      if (ok) { name = n; userType = piUserType_(vals[i][4]); break; }
     }
   }
   if (!name) {
     cache.put(failKey, String(fails + 1), 600);
-    return { result: 'error', error: 'Wrong PIN.' };
+    if (username) cache.put(userKey, String(parseInt(cache.get(userKey) || '0', 10) + 1), 600);
+    return { result: 'error', error: username ? 'Wrong name or password.' : 'This page is out of date. Reload it and log in with your name and password.' };
   }
   cache.remove(failKey);
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');

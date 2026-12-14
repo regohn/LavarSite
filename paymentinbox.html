@@ -168,8 +168,10 @@
   <div id="loginView" class="view">
     <div class="login">
       <h2>Payment Inbox</h2>
-      <div>Enter your PIN</div>
-      <input id="pinInput" type="password" inputmode="numeric" autocomplete="off" maxlength="12" />
+      <div>Choose your name</div>
+      <select id="userSelect" style="width:100%;padding:8px;font-size:15px"><option value="">Loading names…</option></select>
+      <div style="margin-top:8px">Password</div>
+      <input id="pinInput" type="password" autocomplete="current-password" maxlength="60" />
       <div class="err" id="loginErr"></div>
       <button id="loginBtn" style="width:100%">Log in</button>
     </div>
@@ -215,14 +217,12 @@
     <div class="files" id="fileStrip"></div>
     <div class="svc" id="svcBox"><b>Service type *</b>
       <label><input type="radio" name="svc" value="Delivery"> Delivery</label>
-      <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label>
-      <label class="none"><input type="radio" name="svc" value="" checked> None</label></div>
+      <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label></div>
     <div class="svc" id="payBox"><b>Payment type *</b>
       <label><input type="radio" name="pay" value="Cash"> Cash</label>
       <label><input type="radio" name="pay" value="G-Cash"> G-Cash</label>
       <label><input type="radio" name="pay" value="Unpaid"> Unpaid</label>
-      <label><input type="radio" name="pay" value="Other Online Payment"> Other Online Payment</label>
-      <label class="none"><input type="radio" name="pay" value="" checked> None</label></div>
+      <label><input type="radio" name="pay" value="Other Online Payment"> Other Online Payment</label></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
     <div id="joInfo" class="joinfo"></div>
     <div class="line">
@@ -239,7 +239,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-7";
+const PAGE_VERSION = "2026-12-14-9";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -363,15 +363,26 @@ function show(view) {
   $("composer").classList.toggle("hidden", view === "loginView");
   $("logoutBtn").classList.toggle("hidden", view === "loginView");
 }
+async function loadNames() {
+  const sel = $("userSelect");
+  try {
+    const r = await api("inboxLoginNames");
+    if (r.result !== "success") throw new Error("names");
+    const last = localStorage.getItem("pi_lastuser") || "";
+    sel.innerHTML = '<option value="">- choose your name -</option>' + (r.names || []).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    if (last && (r.names || []).indexOf(last) > -1) sel.value = last;
+  } catch (e) { sel.innerHTML = '<option value="">Could not load names. Check the connection and reload.</option>'; }
+}
 async function doLogin() {
-  const pin = $("pinInput").value.trim();
-  if (!pin) return;
+  const username = $("userSelect").value, password = $("pinInput").value;
+  if (!username) { $("loginErr").textContent = "Choose your name."; return; }
+  if (!password) { $("loginErr").textContent = "Type your password."; return; }
   $("loginBtn").disabled = true; $("loginErr").textContent = "";
   try {
-    const r = await api("inboxLogin", { pin, deviceId: deviceId() });
+    const r = await api("inboxLogin", { username, password, deviceId: deviceId() });
     if (r.result === "success") {
       session = { token: r.token, name: r.name, userType: r.userType || "staff", expiresAt: Date.now() + r.expiresInSeconds * 1000 };
-      saveSession(); $("pinInput").value = ""; startApp();
+      localStorage.setItem("pi_lastuser", username); saveSession(); $("pinInput").value = ""; startApp();
     } else { $("loginErr").textContent = r.error || "Could not log in."; }
   } catch (e) { $("loginErr").textContent = "No connection. Try again."; }
   $("loginBtn").disabled = false;
@@ -379,7 +390,7 @@ async function doLogin() {
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
   session = null; masterOn = false; sessionStorage.removeItem("pi_session"); feed = [];
-  show("loginView"); $("title").textContent = "Payment Inbox";
+  show("loginView"); loadNames(); $("title").textContent = "Payment Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
 function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000; saveSession(); } }
@@ -898,8 +909,7 @@ async function send() {
     customer: customerFor(jos), serviceType, paymentType, files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
   composerFiles = []; renderStrip(); $("noteInput").value = ""; $("joInput").value = ""; renderJoInfo();
-  document.querySelector('input[name="svc"][value=""]').checked = true;          // back to None: pick it again for the next upload
-  document.querySelector('input[name="pay"][value=""]').checked = true;
+  document.querySelectorAll('input[name="svc"],input[name="pay"]').forEach(r => r.checked = false);          // back to None: pick it again for the next upload
   await renderFeed();                          // the post shows up at once, like a chat app
   $("feedView").scrollTop = 0;
   updateBanner();
@@ -1000,7 +1010,7 @@ setInterval(() => flushOutbox(false), 2000);          // keeps trying by itself 
 setInterval(() => { if (session && !document.hidden) renderFeed(); }, 30000);   // refreshes the delete countdown
 
 loadSession();
-if (session) startApp(); else show("loginView");
+if (session) startApp(); else { show("loginView"); loadNames(); }
 </script>
 </body>
 </html>
