@@ -325,6 +325,9 @@ function piUpload_(p, sess) {
     if (!serviceType) return { result: 'error', error: 'Choose Delivery or In-Shop Pickup first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
 
+    var missing = piMissingJos_(jos);
+    if (missing.length) return { result: 'notfound', error: 'JO# Not Found (' + missing.join(', ') + ')' };
+
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
     var existing = piFindChatForJos_(jos, chats.rows);
     var givenChat = String(p.chatId || '');
@@ -391,6 +394,15 @@ function piUpload_(p, sess) {
 }
 
 /** Customer name (and JO total) for the JO#s typed in the page, so the staff member sees who it is before sending. */
+/** JO#s that are definitely not in the Combined list (a lookup that fails for any other reason lets the upload through). */
+function piMissingJos_(jos) {
+  var out = [];
+  jos.forEach(function (jo) {
+    try { if (!piJoBasic_(jo)) out.push(jo); } catch (e) { Logger.log('piMissingJos_ ' + jo + ': ' + e); }
+  });
+  return out;
+}
+
 function piJoInfo_(p) {
   var jos = piParseJos_(p.jos).slice(0, 5);
   var items = jos.map(function (jo) {
@@ -525,6 +537,8 @@ function piEdit_(p, sess) {
     var newJos = String(p.jos || '').trim() ? piParseJos_(p.jos) : null;
     if (newJos && newJos.join(',') !== piParseJos_(chat.JOs).join(',')) {
       if (mine.some(function (x) { return x.Status === 'Saved'; })) return { result: 'error', error: 'A payment in this chat is already saved to the Delivery tab, so the JO# cannot be changed here. Ask Sir Will.' };
+      var missingJos = piMissingJos_(newJos);
+      if (missingJos.length) return { result: 'error', error: 'JO# Not Found (' + missingJos.join(', ') + ')' };
       var other = piFindChatForJos_(newJos, chats.rows.filter(function (c) { return String(c.ChatID) !== String(chat.ChatID); }));
       if (other) return { result: 'error', error: 'JO ' + newJos.join(', ') + ' already has a chat' + (String(other.StartedBy) === String(who) ? ' of yours. Add the upload there instead.' : ' started by ' + other.StartedBy + '. Ask Sir Will.') };
       var oldJos = piParseJos_(chat.JOs).join(', ');

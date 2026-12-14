@@ -353,7 +353,7 @@ function renderJoInfo() {
   box.innerHTML = list.map(j => {
     const i = joInfo[j];
     if (!i) return `<div>${esc(j)} · looking up…</div>`;
-    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · not found in the Combined list yet</div>`;
+    if (!i.found) return `<div style="color:#b26a00">${esc(j)} · JO# Not Found (upload is not allowed)</div>`;
     return `<div><b>${esc(i.customer || "")}</b> · JO ${esc(j)}${i.amount ? " · ₱" + Number(i.amount).toFixed(2) : ""}</div>`;
   }).join("");
 }
@@ -715,6 +715,13 @@ async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
   if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
+  const notFound = josOf(jos).filter(j => joInfo[j] && joInfo[j].found === false);
+  if (notFound.length) {                                                           // double-check with a fresh lookup before refusing
+    notFound.forEach(j => delete joInfo[j]);
+    await refreshJoInfo();
+    const still = josOf(jos).filter(j => joInfo[j] && joInfo[j].found === false);
+    if (still.length) { toast("JO# Not Found (" + still.join(", ") + ")", 7000); return; }
+  }
   const svcEl = document.querySelector('input[name="svc"]:checked'), serviceType = svcEl ? svcEl.value : "";
   if (!serviceType) { $("svcBox").classList.add("bad"); toast("Choose Delivery or In-Shop Pickup first."); return; }
   $("svcBox").classList.remove("bad");
@@ -757,6 +764,8 @@ async function flushOutbox(force) {
         items.forEach(o => { if (!o.chatId && o.jos === rec.jos) { o.chatId = r.chatId; db.put(o); } });
         api("inboxKick").catch(() => {});                                       // start reading right now
         await loadFeed();
+      } else if (r.result === "notfound") {
+        await db.del(rec.uploadId); toast(r.error || "JO# Not Found", 9000); delete joInfo[rec.jos]; loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
       } else if (r.result === "error" && /Type the JO|at least one screenshot|Choose Delivery/i.test(r.error || "")) {
