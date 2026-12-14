@@ -122,6 +122,12 @@
   .svc { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 2px 0 6px; }
   .svc label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
   .svc.bad { outline: 2px solid var(--bad); border-radius: 6px; padding: 3px 6px; }
+  .adminchat { align-items: flex-start; overflow-y: auto; padding: 14px 8px; }
+  .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
+  .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
+  .post.ro { margin-bottom: 0; }
+  .post.ro .actions, .post.ro .post-f, .post.ro .th button { display: none !important; }
+  .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
@@ -554,8 +560,24 @@ function renderMaster() {
     <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
     <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
     <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td>
-    <td>${x.pictureIds.length ? `<button class="ghost small" data-mp="${esc(x.pictureIds[0])}">View</button>` : ""}</td></tr>`).join("");
-  $("mBody").querySelectorAll("[data-mp]").forEach(b => b.onclick = () => openLightbox(b.dataset.mp, ""));
+    <td><button class="ghost small" data-mc="${esc(x.chatId)}">View</button></td></tr>`).join("");
+  $("mBody").querySelectorAll("[data-mc]").forEach(b => b.onclick = () => openAdminChat(b.dataset.mc, b));
+}
+// Admin: opens one chat exactly as its staff member sees it (every upload, screenshot, result), read only.
+async function openAdminChat(chatId, btn) {
+  btn.disabled = true;
+  const r = await api("inboxFeed", { chatId }).catch(() => null);
+  btn.disabled = false;
+  if (!r || r.result !== "success" || !r.chats.length) { toast((r && r.error) || "Could not open it. Try again."); return; }
+  skew = (r.now || Date.now()) - Date.now();
+  const c = r.chats[0];
+  const d = document.createElement("div"); d.className = "lightbox adminchat";
+  d.innerHTML = `<div class="adminbox"><div class="adminhead"><b>${esc(c.startedBy)}'s upload</b> · read only <button class="ghost small" id="acClose">Close</button></div><div class="post ro"></div></div>`;
+  d.querySelector(".post").innerHTML = postHtml(c, []);
+  d.onclick = (e) => { if (e.target === d) d.remove(); };
+  d.querySelector("#acClose").onclick = () => d.remove();
+  document.body.appendChild(d);
+  lazyPictures();
 }
 function toggleMaster() {
   masterOn = !masterOn;
