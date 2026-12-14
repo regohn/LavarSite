@@ -140,6 +140,7 @@
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
   .post.ro .actions, .post.ro .post-f, .post.ro .th button, .post.ro [data-assoc] { display: none !important; }
+  .post.ro button[data-rm] { display: inline-block !important; }
   .post.ro .post-b { padding-left: 12px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
@@ -208,11 +209,17 @@
       <label><input type="radio" name="svc" value="Delivery"> Delivery</label>
       <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label>
       <label class="none"><input type="radio" name="svc" value="" checked> None</label></div>
+    <div class="svc" id="payBox"><b>Payment type *</b>
+      <label><input type="radio" name="pay" value="Cash"> Cash</label>
+      <label><input type="radio" name="pay" value="G-Cash"> G-Cash</label>
+      <label><input type="radio" name="pay" value="Unpaid"> Unpaid</label>
+      <label><input type="radio" name="pay" value="Other Online Payment"> Other Online Payment</label>
+      <label class="none"><input type="radio" name="pay" value="" checked> None</label></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
     <div id="joInfo" class="joinfo"></div>
     <div class="line">
       <button class="attach" id="attachBtn" title="Add pictures">📎</button>
-      <input id="noteInput" type="text" placeholder="Note (optional). 1st picture = payment screenshot, up to 3" />
+      <input id="noteInput" type="text" placeholder="Comments (optional). G-Cash / Other Online: 1st picture = payment screenshot. Up to 3 pictures" />
       <button id="sendBtn">Send</button>
     </div>
     <input id="editInput" type="file" accept="image/*,application/pdf" class="hidden" />
@@ -250,6 +257,11 @@ function fmtTime(iso) {
   if (!iso) return "";
   const d = new Date(iso); if (isNaN(d)) return "";
   return mdy(d.toISOString()) + " " + d.toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
+}
+function legacy(t) {      // old stored chat text written before the wording change (display only)
+  return String(t == null ? "" : t).replace(/Sir Will needs to look at this first/g, "Needs review first").replace(/flagged for Sir Will/g, "flagged for review")
+    .replace(/Sir Will will review it/g, "It was sent for review").replace(/Sir Will rejected/g, "The admin rejected").replace(/Ask Sir Will/g, "Ask the admin")
+    .replace(/Sent to Sir Will/g, "Sent for review").replace(/Sir Will/g, "the admin").replace(/A new "Payment Upload" row/g, "A new Delivery row");
 }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function newId() { return "U" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -487,26 +499,26 @@ function postHtml(c, pend) {
   const initial = (cust || "J").trim().charAt(0).toUpperCase();
   let html = `<div class="post-h"><div class="avatar">${esc(initial)}</div><div class="who"><b>${esc(cust || ("JO " + String(c.jos).replace(/,/g, ", ")))}</b>
     <small>${cust ? "JO " + esc(String(c.jos).replace(/,/g, ", ")) + " · " : ""}${esc(fmtTime(c.startedAt || c.lastActivity))}</small></div>
-    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc(((c.messages.filter(m => m.kind === "system").pop() || {}).text || "").replace(/\n/g, " "))}</div><div class="post-b">`;
+    <span class="chip ${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span><span class="tg">▾</span></div><div class="peek">${esc((legacy((c.messages.filter(m => m.kind === "system").pop() || {}).text || "")).replace(/\n/g, " "))}</div><div class="post-b">`;
   let reading = false;
   c.messages.forEach(m => {
     if (m.kind === "upload") {
-      html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}${m.serviceType ? " · " + esc(m.serviceType) : ""}</div>`;
+      html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}${m.serviceType ? " · " + esc(m.serviceType) : ""}${m.paymentTypeLabel ? " · " + esc(m.paymentTypeLabel) : ""}</div>`;
       const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
-      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 ? " pay" : ""}">${i === 0 ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
-      if (m.note) html += `<div class="txt">${esc(m.note)}</div>`;
+      if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
+      if (m.note) html += `<div class="txt"><b>Comments:</b> ${esc(m.note)}</div>`;
       html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
       if (m.status === "ReadyToConfirm") {
         const p = (m.payments || [])[0];
-        html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? `<div>${esc(p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>` : ""}
-          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button><button class="ghost" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑</button></div></div>`;
+        html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? (p.noPay ? `<div>${esc(m.paymentTypeLabel || p.paymentType)}</div>` : `<div>${esc(m.paymentTypeLabel || p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>`) : ""}
+          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
       if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
-      if (c.chatId && ["NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1) html += `<div style="margin-top:4px"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>`;
+      if (c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(m.status) > -1) html += `<div style="margin-top:4px"><button class="ghost small" data-rm="${esc(m.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b">🗑 Delete</button></div>`;
       if (m.status === "Queued" || m.status === "Reading") reading = true;
       html += `</div>`;
     } else {
-      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(m.text)}</div></div>`;
+      html += `<div class="item sys"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div><div class="txt">${esc(legacy(m.text))}</div></div>`;
     }
   });
   pend.forEach(p => {
@@ -639,7 +651,7 @@ function renderMaster() {
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
       html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? ` <span class="tag admin">admin</span>` : ""}</td>
-        <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
+        <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref || x.paymentTypeLabel || "")}</td>
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
         <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? ` <small>by ${esc(x.confirmedBy)}</small>` : ""}${["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(x.status) > -1 ? ` <button class="ghost small" data-rm="${esc(x.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b;padding:0 5px;height:18px">🗑</button>` : ""}</td></tr>`;
       if (open) html += `<tr class="mdet"><td colspan="7"><div class="post ro" data-d="${esc(x.chatId)}">${mChat[x.chatId] ? postHtml(mChat[x.chatId], []) : "Loading…"}</div></td></tr>`;
@@ -790,7 +802,10 @@ function sameJos(a, b) { const x = josOf(a).sort().join(","), y = josOf(b).sort(
 async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
-  if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
+  const payEl = document.querySelector('input[name="pay"]:checked'), paymentType = payEl ? payEl.value : "";
+  if (!paymentType) { $("payBox").classList.add("bad"); toast("Choose a payment type first (Cash, G-Cash, Unpaid or Other Online Payment)."); return; }
+  $("payBox").classList.remove("bad");
+  if ((paymentType === "G-Cash" || paymentType === "Other Online Payment") && !composerFiles.length) { toast("Add the payment screenshot first."); return; }
   const notFound = josOf(jos).filter(j => joInfo[j] && joInfo[j].found === false);
   if (notFound.length) {                                                           // double-check with a fresh lookup before refusing
     notFound.forEach(j => delete joInfo[j]);
@@ -803,10 +818,11 @@ async function send() {
   $("svcBox").classList.remove("bad");
   const existing = feed.filter(c => sameJos(c.jos, jos))[0];
   const rec = { uploadId: newId(), jos: josOf(jos).join(" "), note: $("noteInput").value.trim(), chatId: existing ? existing.chatId : "",
-    customer: customerFor(jos), serviceType, files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
+    customer: customerFor(jos), serviceType, paymentType, files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
   composerFiles = []; renderStrip(); $("noteInput").value = ""; $("joInput").value = ""; renderJoInfo();
   document.querySelector('input[name="svc"][value=""]').checked = true;          // back to None: pick it again for the next upload
+  document.querySelector('input[name="pay"][value=""]').checked = true;
   await renderFeed();                          // the post shows up at once, like a chat app
   $("feedView").scrollTop = 0;
   updateBanner();
@@ -822,7 +838,7 @@ async function flushOutbox(force) {
     while (items.length) {
       const rec = items.shift();
       if (!force && rec.nextTry && rec.nextTry > Date.now()) break;          // not time to retry yet: keep order
-      const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length, serviceType: rec.serviceType || "" };
+      const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length, serviceType: rec.serviceType || "", paymentType: rec.paymentType || "" };
       rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
       sendingId = rec.uploadId; touched = true;
       renderFeed();
@@ -844,7 +860,7 @@ async function flushOutbox(force) {
         await db.del(rec.uploadId); toast(r.error || "JO# Not Found", 9000); delete joInfo[rec.jos]; loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
-      } else if (r.result === "error" && /Type the JO|at least one screenshot|Choose Delivery/i.test(r.error || "")) {
+      } else if (r.result === "error" && /Type the JO|payment screenshot|Choose Delivery|Choose a payment/i.test(r.error || "")) {
         await db.del(rec.uploadId); toast(r.error, 7000);
       } else {                                                                 // any other server hiccup: never throw the upload away
         rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "Server busy, trying again…";

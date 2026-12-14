@@ -29,8 +29,12 @@ var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'L
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
-  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType'];
+  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType'];
 var PI_SERVICE_TYPES = ['Delivery', 'In-Shop Pickup'];   // same values delivery.html writes; chosen per upload
+// Payment type chosen on every upload. Label shown on the page -> value written to the Delivery tab (same values delivery.html uses).
+var PI_PAY_TYPES = { 'Cash': 'Cash', 'G-Cash': 'G-Cash', 'Unpaid': 'Unpaid', 'Other Online Payment': 'Other Online Banking' };
+function piPayLabel_(stored) { for (var k in PI_PAY_TYPES) if (PI_PAY_TYPES[k] === stored) return k; return String(stored || ''); }
+function piNeedsScreenshot_(stored) { return stored === 'G-Cash' || stored === 'Other Online Banking'; }
 var PI_TOOL_NAME = 'Delivery Upload Tool';              // written to the Delivery tab's "Tool Name" column
 
 var PI_SESSION_SECONDS = 1800;            // 30 minutes, renewed by every request (inactivity timeout)
@@ -214,7 +218,7 @@ function piMaster_(p, sess) {
     var who = String(m.Sender || '');
     rows.push({ msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), uploader: who, userType: types[who] || 'staff',
       jos: String(m.JOs), customer: String(m.Customer || c.Customer || ''), ref: pay ? String(pay.ref || '') : '',
-      amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: pay ? String(pay.paymentType || '') : '',
+      amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: String(m.PaymentType || (pay ? pay.paymentType : '') || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || (pay ? pay.paymentType : '') || '')),
       serviceType: String(m.ServiceType || ''), status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''),
       pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [] });
   });
@@ -323,9 +327,11 @@ function piUpload_(p, sess) {
     var note = String(p.note || '').trim();
     var nfiles = parseInt(p.nfiles || '0', 10);
     if (!jos.length) return { result: 'error', error: 'Type the JO# first.' };
-    if (!nfiles) return { result: 'error', error: 'Add at least one screenshot.' };
     var serviceType = PI_SERVICE_TYPES.indexOf(String(p.serviceType || '')) > -1 ? String(p.serviceType) : '';
     if (!serviceType) return { result: 'error', error: 'Choose Delivery or In-Shop Pickup first.' };
+    var payType = PI_PAY_TYPES[String(p.paymentType || '')] || '';
+    if (!payType) return { result: 'error', error: 'Choose a payment type first (Cash, G-Cash, Unpaid or Other Online Payment).' };
+    if (piNeedsScreenshot_(payType) && !nfiles) return { result: 'error', error: 'Add the payment screenshot first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
 
     var missing = piMissingJos_(jos);
@@ -381,11 +387,11 @@ function piUpload_(p, sess) {
       var blob = Utilities.newBlob(Utilities.base64Decode(b64), mime, 'PI_' + jos[0] + '_' + uploadId + '_' + (n + 1) + '.' + ext);
       ids.push(folder.createFile(blob).getId());
     }
-    if (!ids.length) return { result: 'error', error: 'The pictures did not arrive. Please try again.' };
+    if (nfiles && !ids.length) return { result: 'error', error: 'The pictures did not arrive. Please try again.' };
 
     piAppendMsg_({
       MsgID: uploadId, ChatID: chatId, Time: now, Sender: sess.name, Kind: 'upload',
-      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0, ServiceType: serviceType
+      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0, ServiceType: serviceType, PaymentType: payType
     });
     piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, chatRow, { LastActivity: now, Status: 'Queued', LastText: 'Waiting to be read' });
     piScheduleRun_(60);
@@ -442,7 +448,7 @@ function piMsgOut_(m) {
   return { msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), sender: m.Sender, kind: m.Kind, text: m.Text,
     jos: String(m.JOs), note: m.Note, pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [],
     status: m.Status, error: m.LastError, payments: payments, flags: flags,
-    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote, serviceType: String(m.ServiceType || '') };
+    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote, serviceType: String(m.ServiceType || ''), paymentType: String(m.PaymentType || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || '')) };
 }
 
 function piMessages_(p, sess) {
@@ -832,6 +838,9 @@ function piProcessOne_(sh, m) {
   var jos = piParseJos_(m.JOs);
   var ids = String(m.PictureIDs).split(',').filter(String).slice(0, 1);   // only the 1st picture is the payment screenshot
 
+  var chosenType = String(m.PaymentType || '') || 'G-Cash';     // old uploads (before the choice existed) were screenshots
+  if (!piNeedsScreenshot_(chosenType)) { piProcessNoPay_(sh, m, jos, chosenType); return; }
+
   // 1) read the payment screenshot
   var reads = [];
   for (var i = 0; i < ids.length; i++) {
@@ -850,7 +859,7 @@ function piProcessOne_(sh, m) {
     if (!ref) return;
     if (seen[ref]) return;
     seen[ref] = true;
-    payments.push({ ref: ref, amount: parseFloat(r.amount) || 0, paymentType: r.paymentType || 'G-Cash',
+    payments.push({ ref: ref, amount: parseFloat(r.amount) || 0, paymentType: chosenType, readType: r.paymentType || '',
       transactionDate: r.transactionDate || '', fileId: r.fileId });
   });
   var noRef = false;
@@ -862,7 +871,7 @@ function piProcessOne_(sh, m) {
       return;
     }
     noRef = true;
-    payments.push({ ref: 'NOREF-' + piNewId_('').slice(-8).toUpperCase(), amount: parseFloat(r0.amount) || 0, paymentType: r0.paymentType || 'G-Cash',
+    payments.push({ ref: 'NOREF-' + piNewId_('').slice(-8).toUpperCase(), amount: parseFloat(r0.amount) || 0, paymentType: chosenType, readType: r0.paymentType || '',
       transactionDate: r0.transactionDate || '', fileId: r0.fileId });
   }
 
@@ -903,6 +912,10 @@ function piProcessOne_(sh, m) {
   if (noRef) {
     flags.push({ type: 'NoRef', text: 'NOREF: no reference number visible in the screenshot (' + payments[0].ref + ')' });
     warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
+  }
+  var readType = String(payments[0].readType || '');
+  if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
+    warn.push('You chose ' + piPayLabel_(chosenType) + ' but the screenshot looks like ' + piPayLabel_(readType) + '. It will be saved as ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
   }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
   var joTotal = joInfo.reduce(function (s, x) { return s + (x.amount || 0); }, 0);
@@ -948,7 +961,7 @@ function piProcessOne_(sh, m) {
   });
 
   var summary = payments.map(function (x) {
-    return x.paymentType + ' · Ref ' + x.ref + ' · ' + piPeso_(x.amount) + (x.transactionDate ? ' · ' + x.transactionDate : '');
+    return piPayLabel_(x.paymentType) + ' · Ref ' + x.ref + ' · ' + piPeso_(x.amount) + (x.transactionDate ? ' · ' + x.transactionDate : '');
   }).join('\n');
   var cells = { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Flags: JSON.stringify(flags), Customer: customer, LastError: '' };
 
@@ -958,6 +971,39 @@ function piProcessOne_(sh, m) {
     piFinish_(sh, m, 'ReadyToConfirm', 'I read:\n' + summary + '\nJO ' + jos.join(', ') + (customer ? ' · ' + customer : '') + (joTotal ? ' · JO total ' + piPeso_(joTotal) : '') + '\n' + deliveryLines.join('\n') +
       (warn.length ? '\n\n' + warn.map(function (w) { return '⚠ ' + w; }).join('\n') : '') + '\n\nIs this correct? Press Confirm to save it.', cells);
   }
+}
+
+/** Cash / Unpaid: no screenshot and no reference number. Only the JO, service type and payment type are checked. */
+function piProcessNoPay_(sh, m, jos, payType) {
+  var review = [], warn = [], joInfo = [];
+  jos.forEach(function (jo) {
+    var info = piLookupJo_(jo);
+    if (!info) review.push('JO ' + jo + ' was not found in the Combined list yet.'); else joInfo.push(info);
+  });
+  var customer = joInfo.length ? joInfo[0].customer : '';
+  var label = piPayLabel_(payType);
+  var deliveryLines = [];
+  jos.forEach(function (jo) {
+    var d = piDeliveryInfo_(jo);
+    if (d.error) { deliveryLines.push('JO ' + jo + ': could not check the Delivery tab.'); return; }
+    if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new ' + (m.ServiceType || 'Delivery') + ' row will be created.'); return; }
+    var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
+    if (d.ref && !/^NOREF/i.test(d.ref)) {
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it already has payment ref ' + d.ref + '.');
+      review.push('JO ' + jo + ' already has a payment (ref ' + d.ref + '). Is ' + label + ' right?');
+    } else if (d.paymentType && d.paymentType !== payType) {
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it says ' + piPayLabel_(d.paymentType) + '.');
+      review.push('JO ' + jo + ' already says ' + piPayLabel_(d.paymentType) + ', not ' + label + '.');
+    } else {
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + '. ' + label + ' will be added to it.');
+    }
+  });
+  if (payType === 'Cash') warn.push('Cash: no screenshot or reference number needed. No amount is checked.');
+  var payments = [{ ref: '', amount: 0, paymentType: payType, noPay: true }];
+  var cells = { AIRead: '', Payments: JSON.stringify(payments), Flags: '[]', Customer: customer, LastError: '' };
+  var head = 'Payment type: ' + label + '\nJO ' + jos.join(', ') + (customer ? ' \u00b7 ' + customer : '') + '\n' + deliveryLines.join('\n');
+  if (review.length) piFinish_(sh, m, 'NeedsReview', head + '\n\nNeeds review first:\n- ' + review.join('\n- '), cells);
+  else piFinish_(sh, m, 'ReadyToConfirm', head + (warn.length ? '\n\n' + warn.map(function (w) { return '\u26a0 ' + w; }).join('\n') : '') + '\n\nIs this correct? Press Confirm to save it.', cells);
 }
 
 // ------------------------------------------------------------------
@@ -1003,6 +1049,7 @@ function piDeliveryInfo_(jo) {
     out.staff = at('deliverystaff');
     out.when = at('deliverytimestamp') || at('timestamp');
     out.ref = at('gcashinfo');
+    out.paymentType = at('paymenttype');
   } catch (e) { Logger.log('piDeliveryInfo_ error: ' + e); out.error = String(e); }
   return out;
 }
@@ -1038,9 +1085,10 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     oldreceiptflag: piFlagText_(flags, 'OldReceipt'),
     toolname: PI_TOOL_NAME                       // also stamped on existing rows updated here
   };
+  if (pay.noPay) values = { paymenttype: pay.paymentType, toolname: PI_TOOL_NAME };   // Cash / Unpaid: nothing else to write
 
   var existingRef = (row > 0 && refIdx > -1) ? String(sh.getRange(row, refIdx + 1).getValue() || '').trim() : '';
-  if (row > 0 && (existingRef === '' || existingRef === pay.ref || /^NOREF/i.test(existingRef))) {
+  if (row > 0 && (pay.noPay || existingRef === '' || existingRef === pay.ref || /^NOREF/i.test(existingRef))) {
     // fill the payment columns of the JO's existing row, leave everything else alone
     for (var k in values) {
       var idx = col(k);
@@ -1172,7 +1220,7 @@ function piSave_(sh, m, who, viaReview) {
   if (!payments.length) return { ok: false, text: 'Nothing to save.' };
 
   // last duplicate check right before saving (skipped for an approved review)
-  if (!viaReview) {
+  if (!viaReview && !payments[0].noPay) {
     for (var i = 0; i < payments.length; i++) {
       var dup = piDupCheck_(payments[i].ref);
       if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
@@ -1184,6 +1232,17 @@ function piSave_(sh, m, who, viaReview) {
   var primary = jos[0];
   var customer = String(m.Customer || '');
 
+  var svc = PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery';
+  if (payments[0].noPay) {                       // Cash / Unpaid: one delivery row per JO, no reference
+    jos.forEach(function (jo) {
+      var cust = customer;
+      if (jo !== primary) { try { var bi = piJoBasic_(jo); if (bi) cust = bi.customer; } catch (e) { /* keep */ } }
+      var r0 = piWritePayment_(jo, cust, payments[0], flags, who, pictureUrls, String(m.Note || ''), viaReview ? 'approved by review' : '', svc);
+      uids.push(r0.uid);
+      lines.push('JO ' + jo + ' \u00b7 ' + piPayLabel_(payments[0].paymentType) + ' (' + r0.mode + ')');
+    });
+    return { ok: true, uid: uids.join(','), text: 'Saved.\n' + lines.join('\n') };
+  }
   payments.forEach(function (pay, idx) {
     var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : pictureUrls.slice(0, 1),
       String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery');
