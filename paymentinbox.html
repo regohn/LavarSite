@@ -613,7 +613,7 @@ function renderMaster() {
     if (shut) return;
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
-      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span>${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
+      html += `<tr class="mrow${open ? " open" : ""}" data-m="${esc(x.msgId)}"><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}${x.userType === "admin" ? `<br><span class="tag admin">admin</span>` : ""}${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
         <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
         <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td></tr>`;
