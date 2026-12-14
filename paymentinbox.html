@@ -147,7 +147,7 @@
   .adminbox { background: #f3f6f9; border-radius: 12px; width: min(720px, 96%); margin: 0 auto; padding: 8px; }
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .post.ro { margin-bottom: 0; }
-  .post.ro .actions .btns:not(.apb), .post.ro [data-add] { display: none !important; }
+  .post.ro .actions .btns, .post.ro [data-add] { display: none !important; }
   .jod { padding: 4px 12px 2px 50px; font-size: 11px; color: var(--mut); }
   .jod b { color: #333; }
   .post.ro .post-b { padding-left: 12px; }
@@ -243,7 +243,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-16";
+const PAGE_VERSION = "2026-12-14-17";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -554,34 +554,90 @@ async function assocSave(msgId) {
 }
 
 // "Associate JOs": before confirming, tick the customer's other unpaid JOs that this (bigger) payment also covers.
-const apre = {};      // msgId -> { loading, err, data, picked:Set, saving }
-function apreHtml(m, c) {
-  const a = apre[m.msgId];
-  if (!a) return "";
-  if (a.loading) return `<div class="actions">Looking up ${esc(c.customer || "the customer")}'s unpaid JOs…</div>`;
-  if (a.err) return `<div class="actions">${esc(a.err)} <button class="ghost small" data-aprex="${esc(m.msgId)}">Close</button></div>`;
-  const d = a.data, num = v => parseFloat(String(v).replace(/[^0-9.\-]/g, "")) || 0;
-  const tot = d.items.filter(i => a.picked.has(i.jor)).reduce((t, i) => t + num(i.totalAmount), 0);
+let apm = null;       // the open Associate JOs window (same layout as the Payments Portal "JOs in POS" window, with tick boxes)
+let apmSeq = 0, apmTimer = null;
+const apNum = v => parseFloat(String(v).replace(/[^0-9.\-]/g, "")) || 0;
+function apmBadge(i) {
+  return i.status === "PAID"
+    ? `<span title="Paid in POS" style="display:inline-block;background:#28a745;color:#fff;border-radius:3px;padding:1px 5px;font-size:9.5px;font-weight:bold;white-space:nowrap">PAID${i.paidDate ? " " + esc(i.paidDate) : ""}</span>`
+    : `<span style="display:inline-block;background:#dc3545;color:#fff;border-radius:3px;padding:1px 5px;font-size:9.5px;font-weight:bold;white-space:nowrap">UNPAID in POS</span>`;
+}
+function apmTotals() {
+  const d = apm.data; if (!d) return "";
+  let tot = 0; apm.picked.forEach(j => { const i = apm.known[j]; if (i) tot += apNum(i.totalAmount); });
   const cover = (d.joAmount || 0) + tot, diff = d.scanned - cover;
   const diffTxt = Math.abs(diff) <= 20 ? `<span style="color:#1d6a37">matches (difference ₱${Math.abs(diff).toFixed(2)})</span>` : `<span style="color:#c0392b">${diff > 0 ? "still ₱" + diff.toFixed(2) + " more than the JOs" : "₱" + Math.abs(diff).toFixed(2) + " less than the JOs"}, it will need review</span>`;
-  return `<div class="actions"><b>Associate JOs of ${esc(d.customer)} with this payment</b>
-    <div class="hint" style="text-align:left">Payment ₱${Number(d.scanned).toFixed(2)} · this JO ₱${Number(d.joAmount || 0).toFixed(2)} · ticked ₱${tot.toFixed(2)} · total ₱${cover.toFixed(2)} → ${diffTxt}</div>
-    ${d.items.length ? d.items.map(i => `<label style="display:flex;gap:6px;align-items:center;margin:3px 0;${i.blocked ? "opacity:.55" : ""}"><input type="checkbox" data-aprepick="${esc(m.msgId)}|${esc(i.jor)}" ${a.picked.has(i.jor) ? "checked" : ""} ${i.blocked ? "disabled" : ""}> JO ${esc(i.jor)} · ₱${Number(num(i.totalAmount)).toFixed(2)}${i.date ? " · " + esc(i.date) : ""}${i.blocked ? ` · <i>${esc(i.blocked)}</i>` : ""}</label>`).join("") : '<div class="hint" style="text-align:left">No other unpaid JOs for this customer.</div>'}
-    <div class="btns apb"><button data-apresave="${esc(m.msgId)}" ${a.saving ? "disabled" : ""}>${a.saving ? "Saving…" : "Save and check again"}</button><button class="ghost" data-aprex="${esc(m.msgId)}">Close</button></div></div>`;
+  return `Payment ₱${Number(d.scanned).toFixed(2)} · this JO ₱${Number(d.joAmount || 0).toFixed(2)} · selected ${apm.picked.size} JO${apm.picked.size === 1 ? "" : "s"} ₱${tot.toFixed(2)} · total ₱${cover.toFixed(2)} → ${diffTxt}`;
 }
-async function apreOpen(msgId) {
-  apre[msgId] = { loading: true, picked: new Set() }; rerender();
-  const r = await api("inboxAssocPreList", { uploadId: msgId }).catch(() => null);
-  if (r && r.result === "success") apre[msgId] = { data: r, picked: new Set(r.picked || []) };
-  else apre[msgId] = { err: (r && r.error) || "No connection. Try again.", picked: new Set() };
-  rerender();
+function apmRows() {
+  const d = apm.data;
+  if (apm.loading) return `<tr><td colspan="8" style="text-align:center;padding:15px;color:#007bff">Checking POS for JOs...</td></tr>`;
+  if (apm.err) return `<tr><td colspan="8" style="text-align:center;padding:15px;color:#c0392b">❌ ${esc(apm.err)}</td></tr>`;
+  if (!d || !d.items.length) return `<tr><td colspan="8" style="text-align:center;padding:15px;color:#888">No unpaid or recently paid JOs found. Edit the search box to try another name or JO#.</td></tr>`;
+  return d.items.map(i => {
+    const dis = !!i.blocked, paid = i.status === "PAID";
+    return `<tr style="border-bottom:1px solid #eee;${paid ? "background:#f3faf4;" : ""}${dis && !paid ? "opacity:.6;" : ""}">
+      <td style="padding:6px;text-align:center"><input type="checkbox" data-apmpick="${esc(i.jor)}" ${apm.picked.has(i.jor) ? "checked" : ""} ${dis ? "disabled" : ""}></td>
+      <td style="padding:6px">${esc(i.date || "")}</td><td style="padding:6px;font-weight:bold">${esc(i.jor)}</td><td style="padding:6px">${esc(i.customer || "")}</td>
+      <td style="padding:6px;text-align:right">${apNum(i.totalAmount).toFixed(2)}</td>
+      <td style="padding:6px;text-align:center">${apmBadge(i)}${i.blocked && !paid ? `<div style="font-size:10px;color:#7a5b00">${esc(i.blocked)}</div>` : ""}</td>
+      <td style="padding:6px;text-align:center">${esc(i.reported || "")}</td></tr>`;
+  }).join("");
 }
-async function apreSave(msgId) {
-  const a = apre[msgId]; if (!a || !a.data) return;
-  a.saving = true; rerender();
-  const r = await api("inboxAssocPreSave", { uploadId: msgId, jos: Array.from(a.picked).join(" ") }).catch(() => null);
-  if (r && r.result === "success") { delete apre[msgId]; api("inboxKick").catch(() => {}); toast(a.picked.size ? "Associated. Checking again…" : "Removed. Checking again…", 5000); reloadAll(); }
-  else { a.saving = false; toast((r && r.error) || "Could not save. Try again.", 8000); rerender(); }
+function apmRender(full) {
+  let el = $("apmModal");
+  if (!apm) { if (el) el.remove(); return; }
+  if (!el || full) {
+    if (el) el.remove();
+    el = document.createElement("div"); el.id = "apmModal";
+    el.style.cssText = "position:fixed;left:0;top:0;width:100%;height:100%;z-index:2000;overflow:auto;background:rgba(0,0,0,.5)";
+    el.innerHTML = `<div style="background:#fefefe;margin:6% auto;padding:20px;border:1px solid #888;width:80%;max-width:640px;border-radius:10px;box-shadow:0 4px 8px rgba(0,0,0,.2)">
+      <h3 style="margin:0 0 6px;color:#007bff">JOs in POS for ${esc(apm.customer || "this customer")}</h3>
+      <p id="apmInfo" style="font-size:12px;margin:0 0 6px;color:#555"></p>
+      <div style="font-size:11px;margin:0 0 6px;padding:4px 6px;background:#fff3cd;border:1px solid #ffe08a;border-radius:4px;color:#7a5b00">🧾 Lists JOs still <b>[UNPAID]</b> in POS (red) plus JOs <b>paid in POS in the last 2 months</b> (green, cannot be selected). Tick every JO this payment covers, then press Save.</div>
+      <input type="text" id="apmSearch" placeholder="Search customer or JO#..." style="width:100%;box-sizing:border-box;margin:0 0 6px" value="${esc(apm.q)}">
+      <p id="apmCount" style="font-size:11px;color:#888;margin:0 0 4px"></p>
+      <div style="max-height:50vh;overflow-y:auto;margin-bottom:12px"><table style="width:100%;border-collapse:collapse;font-size:12px;background:white">
+        <thead><tr style="background:#007bff;color:white"><th style="padding:6px"></th><th style="padding:6px;text-align:left">Date</th><th style="padding:6px;text-align:left">JO#</th><th style="padding:6px;text-align:left">Customer</th><th style="padding:6px;text-align:right">Total</th><th style="padding:6px;text-align:center">POS Status</th><th style="padding:6px;text-align:center">Reported</th></tr></thead>
+        <tbody id="apmBody"></tbody></table></div>
+      <div style="text-align:right"><button id="apmSave"></button> <button class="ghost" id="apmClose" style="margin-left:10px">Close</button></div></div>`;
+    document.body.appendChild(el);
+    $("apmClose").onclick = () => { apm = null; apmRender(); };
+    $("apmSave").onclick = apmSave;
+    $("apmSearch").oninput = ev => { clearTimeout(apmTimer); const v = ev.target.value; apmTimer = setTimeout(() => apmLoad(v), 350); };
+    $("apmBody").onchange = ev => { const b = ev.target.closest("[data-apmpick]"); if (!b) return; if (b.checked) apm.picked.add(b.dataset.apmpick); else apm.picked.delete(b.dataset.apmpick); apmRender(); };
+  }
+  $("apmInfo").textContent = ""; $("apmInfo").innerHTML = apmTotals();
+  const items = apm.data ? apm.data.items : [];
+  const paidN = items.filter(i => i.status === "PAID").length;
+  $("apmCount").textContent = apm.loading ? "Searching..." : (items.length ? (items.length - paidN) + " UNPAID in POS + " + paidN + " paid in the last 2 months" : "");
+  $("apmBody").innerHTML = apmRows();
+  $("apmSave").disabled = !!apm.saving; $("apmSave").textContent = apm.saving ? "Saving…" : "Save and check again";
+}
+async function apmLoad(q) {
+  const my = ++apmSeq; apm.q = q; apm.loading = true; apm.err = ""; apmRender();
+  const r = await api("inboxAssocPreList", { uploadId: apm.msgId, q }).catch(() => null);
+  if (!apm || my !== apmSeq) return;
+  apm.loading = false;
+  if (r && r.result === "success") {
+    const first = !apm.data; apm.data = r;
+    r.items.forEach(i => { apm.known[i.jor] = i; });
+    if (first) (r.picked || []).forEach(j => apm.picked.add(j));
+  } else apm.err = (r && r.error) || "No connection. Try again.";
+  apmRender();
+}
+function apreOpen(msgId, customer) {
+  const cu = customer || "";
+  apm = { msgId, customer: cu, q: cu, data: null, known: {}, picked: new Set(), loading: true };
+  apmRender(true); apmLoad(apm.q);
+}
+async function apmSave() {
+  if (!apm || apm.saving) return;
+  apm.saving = true; apmRender();
+  const n = apm.picked.size;
+  const r = await api("inboxAssocPreSave", { uploadId: apm.msgId, jos: Array.from(apm.picked).join(" ") }).catch(() => null);
+  if (r && r.result === "success") { apm = null; apmRender(); api("inboxKick").catch(() => {}); toast(n ? "Associated. Checking again…" : "Removed. Checking again…", 5000); reloadAll(); }
+  else { apm.saving = false; toast((r && r.error) || "Could not save. Try again.", 8000); apmRender(); }
 }
 
 function postHtml(c, pend) {
@@ -604,7 +660,6 @@ function postHtml(c, pend) {
       if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="thw"><div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>${canDel ? `<button class="pdel" data-pdel="${esc(m.msgId)}|${i}|${m.pictureIds.length}|${needsShot ? 1 : 0}" title="Delete this picture">🗑</button>` : ""}</div>`).join("")}</div>`;
       if (m.note) html += `<div class="txt"><b>Comments:</b> ${esc(m.note)}</div>`;
       if (m.extraJos) html += `<div class="txt"><b>Also associated:</b> JO ${esc(String(m.extraJos).replace(/,/g, ", "))}</div>`;
-      if (apre[m.msgId]) html += apreHtml(m, c);
       if (m.adminComments) html += `<div class="txt" style="white-space:pre-wrap"><b>Admin comments:</b> ${esc(m.adminComments)}</div>`;
       if (session && session.userType === "admin" && c.chatId) html += `<div class="acm" style="margin-top:4px;display:flex;gap:4px"><input type="text" class="acin" data-acin="${esc(m.msgId)}" placeholder="Admin comment…" maxlength="500" style="flex:1;min-width:0;font-size:12px;padding:4px 6px"><button class="ghost small" data-acsave="${esc(m.msgId)}">Add comment</button></div>`;
       if (m.status !== "Saved") html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
@@ -638,7 +693,7 @@ function postHtml(c, pend) {
   } else html += `<span class="note">Sending…</span>`;
   if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
   const aprT = c.messages.filter(m => m.kind === "upload" && ["ReadyToConfirm", "NeedsReview"].indexOf(m.status) > -1 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" && (m.payments || []).length && !(m.payments[0] || {}).noPay).pop();
-  if (c.chatId && aprT) html += `<button class="ghost" data-apre="${esc(aprT.msgId)}">Associate JOs</button>`;
+  if (c.chatId && aprT) html += `<button class="ghost" data-apre="${esc(aprT.msgId)}" data-apcust="${esc(cust)}">Associate JOs</button>`;
   html += `<button class="ghost" data-add="${esc(c.jos)}">+ Add upload</button></div>`;
   return html;
 }
@@ -651,10 +706,7 @@ async function adminComment(id, box) {
   toast("Comment added."); reloadAll();
 }
 function wireActions(box) {
-  box.querySelectorAll("[data-apre]").forEach(b => b.onclick = () => apreOpen(b.dataset.apre));
-  box.querySelectorAll("[data-aprex]").forEach(b => b.onclick = () => { delete apre[b.dataset.aprex]; rerender(); });
-  box.querySelectorAll("[data-apresave]").forEach(b => b.onclick = () => apreSave(b.dataset.apresave));
-  box.querySelectorAll("[data-aprepick]").forEach(b => b.onchange = () => { const [id, jo] = b.dataset.aprepick.split("|"); const a = apre[id]; if (!a) return; if (b.checked) a.picked.add(jo); else a.picked.delete(jo); rerender(); });
+  box.querySelectorAll("[data-apre]").forEach(b => b.onclick = () => apreOpen(b.dataset.apre, b.dataset.apcust));
   box.querySelectorAll("[data-acsave]").forEach(b => b.onclick = (e) => { e.stopPropagation(); adminComment(b.dataset.acsave, box); });
   box.querySelectorAll("[data-acin]").forEach(b => { b.onclick = (e) => e.stopPropagation(); b.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") adminComment(b.dataset.acin, box); }; });
   box.querySelectorAll("[data-prm]").forEach(b => b.onclick = async () => { await db.del(b.dataset.prm); updateBanner(); renderFeed(); });

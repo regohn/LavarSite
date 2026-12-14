@@ -1355,6 +1355,39 @@ function piUnpaidInPosFor_(nameSet) {
   return out;
 }
 
+/**
+ * Same as the Payments Portal "Select" modal (filterJORows_): JOs POS still marks [UNPAID], plus JOs POS marked PAID in the last
+ * paidMonths months. matchFn(row) picks the rows. Rows: {jo, customer, total, date, status 'UNPAID'|'PAID', paidDate, reported, ts, paidTs}.
+ */
+function piPosRows_(matchFn, paidMonths, limit) {
+  var sh = SpreadsheetApp.openById(PI_POS_RAW_ID).getSheetByName('Unreported');
+  var last = sh.getLastRow(), out = [];
+  if (last < 2) return out;
+  var cutoff = 0;
+  if (paidMonths > 0) { var c = new Date(); c.setMonth(c.getMonth() - paidMonths); cutoff = c.getTime(); }
+  var vals = sh.getRange(2, 27, last - 1, 7).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var jo = String(r[1] == null ? '' : r[1]).trim().replace(/^#/, '');
+    if (!jo) continue;
+    var paid = r[5], unpaid = /^\[?\s*unpaid\s*\]?$/i.test(String(paid == null ? '' : paid).trim());
+    var paidTs = 0;
+    if (paid instanceof Date) paidTs = paid.getTime();
+    else if (!unpaid && String(paid == null ? '' : paid).trim()) {
+      var ps = String(paid).trim(), dm = ps.match(/(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+      var pt = Date.parse(dm ? dm[0] : ps); if (!isNaN(pt)) paidTs = pt;
+    }
+    if (!unpaid && !(cutoff && paidTs >= cutoff)) continue;
+    var row = { jo: jo, customer: String(r[2] || '').trim(), total: parseFloat(String(r[3]).replace(/[^0-9.\-]/g, '')) || 0,
+      date: r[0] instanceof Date ? Utilities.formatDate(r[0], 'Asia/Manila', 'MM/dd/yyyy') : String(r[0] || ''), ts: r[0] instanceof Date ? r[0].getTime() : 0,
+      status: unpaid ? 'UNPAID' : 'PAID', paidTs: paidTs,
+      paidDate: paidTs ? Utilities.formatDate(new Date(paidTs), 'Asia/Manila', 'yyyy-MM-dd') : '', reported: String(r[6] == null ? '' : r[6]).trim() };
+    if (matchFn(row)) out.push(row);
+  }
+  out.sort(function (a, b) { return a.status !== b.status ? (a.status === 'UNPAID' ? -1 : 1) : (a.status === 'UNPAID' ? b.ts - a.ts : b.paidTs - a.paidTs); });
+  return limit ? out.slice(0, limit) : out;
+}
+
 /** The raw POS names that the CorrectedNames table maps to this (corrected) customer, plus the name itself. */
 function piNamesFor_(customer) {
   var target = piNormName_(customer), set = {};
@@ -1413,16 +1446,42 @@ function piAssocPreTarget_(p, sess) {
   return { m: m, chat: chat, pay: pay, customer: String(m.Customer || chat.Customer || '') };
 }
 
-function piAssocPreCandidates_(t) {
+function piAssocPreCandidates_(t, q) {
   var own = piParseJos_(t.m.JOs);
-  var unpaid = piUnpaidInPosFor_(piNamesFor_(t.customer));
+  var text = piNormName_(q), exact = !text || text === piNormName_(t.customer);
+  var matchFn;
+  if (exact) { var names = piNamesFor_(t.customer); matchFn = function (x) { return !!names[piNormName_(x.customer)]; }; }
+  else {
+    var raw = {};
+    try {
+      var sh = SpreadsheetApp.openById(PI_FREEBIE_ID).getSheetByName('CorrectedNames');
+      if (sh && sh.getLastRow() >= 1) sh.getRange(1, 2, sh.getLastRow(), 2).getValues().forEach(function (r) { if (piNormName_(r[1]).indexOf(text) > -1) raw[piNormName_(r[0])] = true; });
+    } catch (e) { Logger.log('piAssocPreCandidates_ ' + e); }
+    matchFn = function (x) { var cn = piNormName_(x.customer); return cn.indexOf(text) > -1 || raw[cn] === true || x.jo.toLowerCase().indexOf(text) > -1; };
+  }
+  var rows = piPosRows_(matchFn, 2, exact ? 0 : 300);
   var portal = piPortalPaidSet_();
   var refs = piDeliveryRefMap_();
-  return unpaid.filter(function (x) { return own.indexOf(x.jo) < 0; }).map(function (x) {
+  return rows.filter(function (x) { return own.indexOf(x.jo) < 0; }).map(function (x) {
     var blocked = '';
-    if (portal[String(x.jo).toLowerCase()]) blocked = 'Already paid in the Payments Portal';
+    if (x.status === 'PAID') blocked = 'Paid in POS';
+    else if (portal[String(x.jo).toLowerCase()]) blocked = 'Already paid in the Payments Portal';
     else if (refs[x.jo]) blocked = 'Already has payment ref ' + refs[x.jo];
-    return { jor: x.jo, totalAmount: x.total, date: x.date, blocked: blocked };
+    return { jor: x.jo, customer: x.customer, totalAmount: x.total, date: x.date, status: x.status, paidDate: x.paidDate, reported: x.reported, blocked: blocked };
+  });
+}
+
+/** Same checks as the list, but for exactly these JOs (any customer: the user may have searched another name). */
+function piAssocPreCandidatesFor_(t, wantSet) {
+  var own = piParseJos_(t.m.JOs);
+  var rows = piPosRows_(function (x) { return wantSet[x.jo] === true; }, 2, 0);
+  var portal = piPortalPaidSet_(), refs = piDeliveryRefMap_();
+  return rows.filter(function (x) { return own.indexOf(x.jo) < 0; }).map(function (x) {
+    var blocked = '';
+    if (x.status === 'PAID') blocked = 'Paid in POS';
+    else if (portal[String(x.jo).toLowerCase()]) blocked = 'Already paid in the Payments Portal';
+    else if (refs[x.jo]) blocked = 'Already has payment ref ' + refs[x.jo];
+    return { jor: x.jo, blocked: blocked };
   });
 }
 
@@ -1432,7 +1491,7 @@ function piAssocPreList_(p, sess) {
   var own = piParseJos_(t.m.JOs), joTotal = 0;
   own.forEach(function (jo) { var b = piJoBasic_(jo); if (b) joTotal += b.amount || 0; });
   return { result: 'success', ref: t.pay.ref, scanned: t.pay.amount, joAmount: joTotal, customer: t.customer,
-    picked: piParseJos_(t.m.ExtraJOs), items: piAssocPreCandidates_(t) };
+    picked: piParseJos_(t.m.ExtraJOs), items: piAssocPreCandidates_(t, p.q) };
 }
 
 /** Saves the ticked JOs on the upload (attached when it is confirmed) and reads/checks the upload again. */
@@ -1443,8 +1502,10 @@ function piAssocPreSave_(p, sess) {
   try {
     var t = piAssocPreTarget_(p, sess);
     if (t.error) return { result: 'error', error: t.error };
-    var allowed = piAssocPreCandidates_(t).filter(function (x) { return !x.blocked; }).map(function (x) { return String(x.jor); });
-    var picked = piParseJos_(p.jos).filter(function (j) { return allowed.indexOf(j) > -1; });
+    var want = piParseJos_(p.jos), wantSet = {}; want.forEach(function (j) { wantSet[j] = true; });
+    var cands = want.length ? piAssocPreCandidatesFor_(t, wantSet) : [];
+    var allowed = cands.filter(function (x) { return !x.blocked; }).map(function (x) { return String(x.jor); });
+    var picked = want.filter(function (j) { return allowed.indexOf(j) > -1; });
     var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
     var m = msgs.rows.filter(function (x) { return String(x.MsgID) === String(t.m.MsgID); })[0];
     if (['ReadyToConfirm', 'NeedsReview'].indexOf(String(m.Status)) < 0) return { result: 'error', error: 'This upload is ' + m.Status + ' now.' };
