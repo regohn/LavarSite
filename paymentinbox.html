@@ -119,6 +119,9 @@
   .mbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
   .mbar select, .mbar input { padding: 6px 8px; font-size: 12px; height: 31px; }
   .mbar input { flex: 1; min-width: 120px; }
+  .svc { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 2px 0 6px; }
+  .svc label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
+  .svc.bad { outline: 2px solid var(--bad); border-radius: 6px; padding: 3px 6px; }
   .hint { font-size: 11px; color: var(--mut); text-align: center; margin: 2px 0 8px; }
 </style>
 </head>
@@ -180,6 +183,10 @@
   <!-- Composer (always at the bottom) -->
   <div id="composer" class="composer hidden">
     <div class="files" id="fileStrip"></div>
+    <div class="svc" id="svcBox"><b>Service type *</b>
+      <label><input type="radio" name="svc" value="Delivery"> Delivery</label>
+      <label><input type="radio" name="svc" value="In-Shop Pickup"> In-Shop Pickup</label>
+      <label class="none"><input type="radio" name="svc" value="" checked> None</label></div>
     <input id="joInput" type="text" inputmode="numeric" placeholder="JO# (several: 26435 26436)" />
     <div id="joInfo" class="joinfo"></div>
     <div class="line">
@@ -433,7 +440,7 @@ function postHtml(c, pend) {
   let reading = false;
   c.messages.forEach(m => {
     if (m.kind === "upload") {
-      html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}</div>`;
+      html += `<div class="item"><div class="meta">${esc(m.sender)} · ${esc(fmtTime(m.time))}${m.serviceType ? " · " + esc(m.serviceType) : ""}</div>`;
       const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
       if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 ? " pay" : ""}">${i === 0 ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>`).join("")}${canEdit && m.pictureIds.length < 3 ? `<div class="th"><button class="ghost" data-rep="${esc(m.msgId)}|${m.pictureIds.length}" style="height:60px">+ Add picture</button></div>` : ""}</div>`;
       if (m.note) html += `<div class="txt">${esc(m.note)}</div>`;
@@ -543,7 +550,7 @@ function renderMaster() {
   $("mCount").textContent = rows.length + " of " + masterRows.length;
   if (masterDiag) $("mEmpty").textContent = "No uploads match. (Sheet has " + masterDiag.uploads + " uploads in " + masterDiag.chats + " chats; " + masterDiag.deleted + " deleted, " + masterDiag.noChat + " without a chat.)";
   $("mEmpty").classList.toggle("hidden", rows.length > 0);
-  $("mBody").innerHTML = rows.map(x => `<tr><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span></td>
+  $("mBody").innerHTML = rows.map(x => `<tr><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span>${x.serviceType ? `<br><small>${esc(x.serviceType)}</small>` : ""}</td>
     <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
     <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
     <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? `<br><small>by ${esc(x.confirmedBy)}</small>` : ""}</td>
@@ -667,11 +674,15 @@ async function send() {
   const jos = $("joInput").value.trim();
   if (!/\d/.test(jos)) { toast("Type the JO# first."); return; }
   if (!composerFiles.length) { toast("Add at least one screenshot."); return; }
+  const svcEl = document.querySelector('input[name="svc"]:checked'), serviceType = svcEl ? svcEl.value : "";
+  if (!serviceType) { $("svcBox").classList.add("bad"); toast("Choose Delivery or In-Shop Pickup first."); return; }
+  $("svcBox").classList.remove("bad");
   const existing = feed.filter(c => sameJos(c.jos, jos))[0];
   const rec = { uploadId: newId(), jos: josOf(jos).join(" "), note: $("noteInput").value.trim(), chatId: existing ? existing.chatId : "",
-    customer: customerFor(jos), files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
+    customer: customerFor(jos), serviceType, files: composerFiles.slice(), createdAt: Date.now(), tries: 0, nextTry: 0 };
   await db.put(rec);
   composerFiles = []; renderStrip(); $("noteInput").value = ""; $("joInput").value = ""; renderJoInfo();
+  document.querySelector('input[name="svc"][value=""]').checked = true;          // back to None: pick it again for the next upload
   await renderFeed();                          // the post shows up at once, like a chat app
   $("feedView").scrollTop = 0;
   updateBanner();
@@ -687,7 +698,7 @@ async function flushOutbox(force) {
     while (items.length) {
       const rec = items.shift();
       if (!force && rec.nextTry && rec.nextTry > Date.now()) break;          // not time to retry yet: keep order
-      const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length };
+      const fields = { uploadId: rec.uploadId, jos: rec.jos, note: rec.note, chatId: rec.chatId, nfiles: rec.files.length, serviceType: rec.serviceType || "" };
       rec.files.forEach((f, i) => { fields["f" + i] = f.b64; fields["m" + i] = f.mime; });
       sendingId = rec.uploadId; touched = true;
       renderFeed();
@@ -707,7 +718,7 @@ async function flushOutbox(force) {
         await loadFeed();
       } else if (r.result === "blocked") {
         await db.del(rec.uploadId); toast(r.message, 9000);
-      } else if (r.result === "error" && /Type the JO|at least one screenshot/i.test(r.error || "")) {
+      } else if (r.result === "error" && /Type the JO|at least one screenshot|Choose Delivery/i.test(r.error || "")) {
         await db.del(rec.uploadId); toast(r.error, 7000);
       } else {                                                                 // any other server hiccup: never throw the upload away
         rec.tries = (rec.tries || 0) + 1; rec.nextTry = Date.now() + backoff(rec.tries); rec.lastError = "Server busy, trying again…";

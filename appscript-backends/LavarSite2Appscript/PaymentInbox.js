@@ -29,7 +29,9 @@ var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'L
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
-  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer'];
+  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType'];
+var PI_SERVICE_TYPES = ['Delivery', 'In-Shop Pickup'];   // same values delivery.html writes; chosen per upload
+var PI_TOOL_NAME = 'Delivery Upload Tool';              // written to the Delivery tab's "Tool Name" column
 
 var PI_SESSION_SECONDS = 1800;            // 30 minutes, renewed by every request (inactivity timeout)
 var PI_AMOUNT_HARD_LIMIT = 20;            // pesos; above this a mismatch needs review
@@ -210,7 +212,7 @@ function piMaster_(p, sess) {
     rows.push({ msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), uploader: who, userType: types[who] || 'staff',
       jos: String(m.JOs), customer: String(m.Customer || c.Customer || ''), ref: pay ? String(pay.ref || '') : '',
       amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: pay ? String(pay.paymentType || '') : '',
-      status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''),
+      serviceType: String(m.ServiceType || ''), status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''),
       pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [] });
   });
   rows.sort(function (a, b) { return a.time < b.time ? 1 : -1; });
@@ -319,6 +321,8 @@ function piUpload_(p, sess) {
     var nfiles = parseInt(p.nfiles || '0', 10);
     if (!jos.length) return { result: 'error', error: 'Type the JO# first.' };
     if (!nfiles) return { result: 'error', error: 'Add at least one screenshot.' };
+    var serviceType = PI_SERVICE_TYPES.indexOf(String(p.serviceType || '')) > -1 ? String(p.serviceType) : '';
+    if (!serviceType) return { result: 'error', error: 'Choose Delivery or In-Shop Pickup first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
 
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
@@ -375,7 +379,7 @@ function piUpload_(p, sess) {
 
     piAppendMsg_({
       MsgID: uploadId, ChatID: chatId, Time: now, Sender: sess.name, Kind: 'upload',
-      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0
+      Text: note, JOs: jos.join(','), Note: note, PictureIDs: ids.join(','), Status: 'Queued', Attempts: 0, ServiceType: serviceType
     });
     piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, chatRow, { LastActivity: now, Status: 'Queued', LastText: 'Waiting to be read' });
     piScheduleRun_(60);
@@ -423,7 +427,7 @@ function piMsgOut_(m) {
   return { msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), sender: m.Sender, kind: m.Kind, text: m.Text,
     jos: String(m.JOs), note: m.Note, pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [],
     status: m.Status, error: m.LastError, payments: payments, flags: flags,
-    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote };
+    confirmedBy: m.ConfirmedBy, confirmedAt: piIso_(m.ConfirmedAt), reviewNote: m.ReviewNote, serviceType: String(m.ServiceType || '') };
 }
 
 function piMessages_(p, sess) {
@@ -859,7 +863,7 @@ function piProcessOne_(sh, m) {
   jos.forEach(function (jo) {
     var d = piDeliveryInfo_(jo);
     if (d.error) { deliveryLines.push('JO ' + jo + ': could not check the Delivery tab.'); return; }
-    if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new "Payment Upload" row will be created.'); return; }
+    if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new ' + (m.ServiceType || 'Delivery') + ' row will be created.'); return; }
     var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
     if (d.ref && !/^NOREF/i.test(d.ref) && d.ref !== payments[0].ref) {
       deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it already has payment ref ' + d.ref + '.');
@@ -890,6 +894,10 @@ function piNorm_(s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ''); 
 function piDeliverySheet_() {
   var sh = piSs_().getSheetByName(PI_TAB_DELIVERY);
   var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  if (headers.map(piNorm_).indexOf('toolname') < 0) {          // add the "Tool Name" column once, at the end
+    sh.getRange(1, headers.length + 1).setValue('Tool Name');
+    headers.push('Tool Name');
+  }
   return { sheet: sh, headers: headers, norm: headers.map(piNorm_) };
 }
 
@@ -939,8 +947,8 @@ function piFlagText_(flags, type) {
   return flags.filter(function (f) { return f.type === type; }).map(function (f) { return f.text; }).join(' | ');
 }
 
-/** Writes one payment for one JO. Fills the JO's existing delivery row when it has no payment yet; otherwise adds a "Payment Upload" row. */
-function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extraComment) {
+/** Writes one payment for one JO. Fills the JO's existing delivery row when it has no payment yet; otherwise adds a new row with the service type chosen on the upload. */
+function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extraComment, serviceType) {
   var d = piDeliverySheet_();
   var sh = d.sheet, norm = d.norm;
   var col = function (name) { return norm.indexOf(name); };
@@ -953,7 +961,8 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     transactiondate: pay.transactionDate || '',
     amountmismatchflag: piFlagText_(flags, 'AmountMismatch'),
     dateanomalyflag: piFlagText_(flags, 'DateBeforeJO'),
-    oldreceiptflag: piFlagText_(flags, 'OldReceipt')
+    oldreceiptflag: piFlagText_(flags, 'OldReceipt'),
+    toolname: PI_TOOL_NAME                       // also stamped on existing rows updated here
   };
 
   var existingRef = (row > 0 && refIdx > -1) ? String(sh.getRange(row, refIdx + 1).getValue() || '').trim() : '';
@@ -991,7 +1000,7 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   // new row
   uid = 'UID-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.floor(Math.random() * 10000);
   var base = {
-    timestamp: new Date(), uniqueid: uid, jor: jo, customername: customer, servicetype: 'Payment Upload',
+    timestamp: new Date(), uniqueid: uid, jor: jo, customername: customer, servicetype: serviceType || 'Delivery',
     deliverystaff: who,
     comments: ['Payment upload by ' + who + ' (Payment Inbox)', note ? 'Note: ' + note : '', extraComment || ''].filter(String).join('. '),
     media: pictureUrls[0] || '', media2: pictureUrls[1] || '', media3: pictureUrls[2] || ''
@@ -1047,7 +1056,7 @@ function piSave_(sh, m, who, viaReview) {
 
   payments.forEach(function (pay, idx) {
     var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : pictureUrls.slice(0, 1),
-      String(m.Note || ''), viaReview ? 'approved by review' : '');
+      String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery');
     uids.push(r.uid);
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
   });
