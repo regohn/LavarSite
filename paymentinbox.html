@@ -523,11 +523,11 @@ async function renderFeed() {
 // ====================================================================
 //  Master view (admin only, read only)
 // ====================================================================
-let masterRows = [], masterOn = false;
+let masterRows = [], masterOn = false, masterDiag = null;
 async function loadMaster() {
   const r = await api("inboxMaster").catch(() => null);
   if (!r || r.result !== "success") { if (r && r.error) toast(r.error); return; }
-  bump(); masterRows = r.rows || [];
+  bump(); masterRows = r.rows || []; masterDiag = r.diag || null;
   const sel = $("mStaff"), cur = sel.value;
   sel.innerHTML = '<option value="">All staff</option>' + (r.staff || []).map(n => `<option>${esc(n)}</option>`).join("");
   sel.value = cur;
@@ -541,6 +541,7 @@ function renderMaster() {
   const rows = masterRows.filter(x => (!who || x.uploader === who) && (!stat || x.status === stat) &&
     (!q || (x.jos + " " + x.customer + " " + x.ref + " " + x.uploader).toLowerCase().indexOf(q) > -1));
   $("mCount").textContent = rows.length + " of " + masterRows.length;
+  if (masterDiag) $("mEmpty").textContent = "No uploads match. (Sheet has " + masterDiag.uploads + " uploads in " + masterDiag.chats + " chats; " + masterDiag.deleted + " deleted, " + masterDiag.noChat + " without a chat.)";
   $("mEmpty").classList.toggle("hidden", rows.length > 0);
   $("mBody").innerHTML = rows.map(x => `<tr><td>${esc(fmtTime(x.time))}</td><td>${esc(x.uploader)}<br><span class="tag ${esc(x.userType)}">${esc(x.userType)}</span></td>
     <td>${esc(String(x.jos).replace(/,/g, ", "))}</td><td>${esc(x.customer)}</td><td>${esc(x.ref)}</td>
