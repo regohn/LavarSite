@@ -73,6 +73,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxDeleteUpload') return piJson_(piDeleteUpload_(p, sess));
     if (action === 'inboxAssocPreList') return piJson_(piAssocPreList_(p, sess));
     if (action === 'inboxAssocPreSave') return piJson_(piAssocPreSave_(p, sess));
+    if (action === 'inboxRecheck') return piJson_(piRecheck_(p, sess));
     if (action === 'inboxCounts') return piJson_(piCounts_(sess, p));
     if (action === 'inboxMasterHistory') return piJson_(piMasterHistory_(p, sess));
     if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
@@ -1478,6 +1479,31 @@ function piAssocPreCandidates_(t, q) {
     else if (refs[x.jo]) blocked = 'Already has payment ref ' + refs[x.jo];
     return { jor: x.jo, customer: x.customer, totalAmount: x.total, date: x.date, status: x.status, paidDate: x.paidDate, reported: x.reported, blocked: blocked };
   });
+}
+
+/** "Check again": reads and checks an unconfirmed upload once more under the current rules (keeps its associated JOs). */
+function piRecheck_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  PI_LOCK_HELD = true;
+  try {
+    var t = piAssocPreTarget_(p, sess);
+    if (t.error) return { result: 'error', error: t.error };
+    var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var m = msgs.rows.filter(function (x) { return String(x.MsgID) === String(t.m.MsgID); })[0];
+    if (['ReadyToConfirm', 'NeedsReview'].indexOf(String(m.Status)) < 0) return { result: 'error', error: 'This upload is ' + m.Status + ' now.' };
+    var now = piNowIso_();
+    piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Queued', Attempts: 0, LastError: '', Flags: '', Payments: '', ReviewNote: '' });
+    piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: sess.name + ' asked to check this upload again…', JOs: m.JOs });
+    var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+    var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+    if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { LastActivity: now, Status: 'Queued', LastText: 'Checking again' });
+    piScheduleRun_(60);
+    return { result: 'success' };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
 }
 
 /** Same checks as the list, but for exactly these JOs (any customer: the user may have searched another name). */

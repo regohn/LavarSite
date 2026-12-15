@@ -244,7 +244,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-15-2";
+const PAGE_VERSION = "2026-12-15-3";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -694,7 +694,7 @@ function postHtml(c, pend) {
   } else html += `<span class="note">Sending…</span>`;
   if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
   const aprT = c.messages.filter(m => m.kind === "upload" && ["ReadyToConfirm", "NeedsReview"].indexOf(m.status) > -1 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" && (m.payments || []).length && !(m.payments[0] || {}).noPay).pop();
-  if (c.chatId && aprT) html += `<button class="ghost" data-apre="${esc(aprT.msgId)}" data-apcust="${esc(cust)}">Associate JOs</button>`;
+  if (c.chatId && aprT) html += `<button class="ghost" data-apre="${esc(aprT.msgId)}" data-apcust="${esc(cust)}">Associate JOs</button><button class="ghost" data-recheck="${esc(aprT.msgId)}">Check again</button>`;
   html += `<button class="ghost" data-add="${esc(c.jos)}">+ Add upload</button></div>`;
   return html;
 }
@@ -707,6 +707,12 @@ async function adminComment(id, box) {
   toast("Comment added."); reloadAll();
 }
 function wireActions(box) {
+  box.querySelectorAll("[data-recheck]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const r = await api("inboxRecheck", { uploadId: b.dataset.recheck }).catch(() => null);
+    if (r && r.result === "success") { api("inboxKick").catch(() => {}); toast("Checking again…", 4000); reloadAll(); }
+    else { b.disabled = false; toast((r && r.error) || "Could not check again. Try again.", 7000); }
+  });
   box.querySelectorAll("[data-apre]").forEach(b => b.onclick = () => apreOpen(b.dataset.apre, b.dataset.apcust));
   box.querySelectorAll("[data-acsave]").forEach(b => b.onclick = (e) => { e.stopPropagation(); adminComment(b.dataset.acsave, box); });
   box.querySelectorAll("[data-acin]").forEach(b => { b.onclick = (e) => e.stopPropagation(); b.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") adminComment(b.dataset.acin, box); }; });
