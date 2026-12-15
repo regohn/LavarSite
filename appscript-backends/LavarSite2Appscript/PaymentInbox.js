@@ -1129,8 +1129,9 @@ function piProcessOne_(sh, m) {
     if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new ' + (m.ServiceType || 'Delivery') + ' row will be created.'); return; }
     var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
     if (d.ref && !/^NOREF/i.test(d.ref) && d.ref !== payments[0].ref) {
-      deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it already has payment ref ' + d.ref + '.');
-      review.push('JO ' + jo + ' already has a payment (ref ' + d.ref + '). Is this an extra payment?');
+      // An earlier payment on the JO no longer needs a review: the payment ref is saved as a new Delivery row for the JO (and shared with any associated JOs).
+      deliveryLines.push('JO ' + jo + ': delivery record found' + who + ' and it already has payment ref ' + d.ref + '. This payment will be saved as an additional Delivery row.');
+      warn.push('JO ' + jo + ' already has payment ref ' + d.ref + '. This one is saved as an extra payment row. Check it is right before you confirm.');
     } else {
       deliveryLines.push('JO ' + jo + ': delivery record found' + who + '. The payment will be added to it.');
     }
