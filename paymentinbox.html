@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-<title>Payment Inbox - LAVAR LAUNDRY</title>
+<title>Delivery Inbox - LAVAR LAUNDRY</title>
 <style>
   :root { --green:#2e8b57; --green-d:#256f45; --bg:#e9edf1; --mine:#d9f2df; --them:#fff; --warn:#b26a00; --bad:#c0392b; --ink:#1d2733; --mut:#6b7785; }
   * { box-sizing: border-box; }
@@ -159,7 +159,7 @@
 <div class="app">
   <div class="top">
     <a id="homeBtn" href="https://regohn.github.io/LavarSite/pickuprequest.html">🏠 Home</a>
-    <h1 id="title">Payment Inbox</h1>
+    <h1 id="title">Delivery Inbox</h1>
     <div id="sumBox" class="sum"></div>
     <button id="masterBtn" class="hidden">📊 Master view</button>
     <button id="logoutBtn" class="hidden">Log out</button>
@@ -171,7 +171,7 @@
   <!-- Login -->
   <div id="loginView" class="view">
     <div class="login">
-      <h2>Payment Inbox</h2>
+      <h2>Delivery Inbox</h2>
       <div>Choose your name</div>
       <select id="userSelect" style="width:100%;padding:8px;font-size:15px"><option value="">Loading names…</option></select>
       <div style="margin-top:8px">Password</div>
@@ -192,7 +192,7 @@
       <button class="ghost small" id="expandAll" title="Expand all">Expand</button>
     </div>
     <div class="hint">You can delete a chat for 30 minutes after you start it (only if nothing in it is saved yet).</div>
-    <div class="hint hidden" id="adminHint">This list shows your own chats only. Open <b>Master view</b> to see everybody's uploads and the Delivery tab history.</div>
+    <div class="hint hidden" id="adminHint">This list shows your own deliveries only. Open <b>Master view</b> to see everybody's uploads and the Delivery tab history.</div>
     <div id="feed"></div>
     <div id="feedEmpty" class="empty hidden">No uploads yet.<br>Type a JO# below and add a screenshot.</div>
   </div>
@@ -244,7 +244,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-15-1";
+const PAGE_VERSION = "2026-12-15-2";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -364,7 +364,7 @@ function loadSession() {
 function show(view) {
   ["loginView", "feedView", "masterView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
   $("masterBtn").classList.toggle("hidden", !(session && session.userType === "admin" && view !== "loginView"));
-  $("masterBtn").textContent = view === "masterView" ? "💬 My chats" : "📊 Master view";
+  $("masterBtn").textContent = view === "masterView" ? "💬 My Deliveries" : "📊 Master view";
   $("composer").classList.toggle("hidden", view === "loginView");
   $("logoutBtn").classList.toggle("hidden", view === "loginView");
 }
@@ -395,7 +395,7 @@ async function doLogin() {
 function logout(expired) {
   if (session && !expired) api("inboxLogout").catch(() => {});
   session = null; masterOn = false; sessionStorage.removeItem("pi_session"); feed = []; $("sumBox").textContent = "";
-  show("loginView"); loadNames(); $("title").textContent = "Payment Inbox";
+  show("loginView"); loadNames(); $("title").textContent = "Delivery Inbox";
   if (expired) $("loginErr").textContent = "Session ended. Please log in again.";
 }
 function bump() { if (session) { session.expiresAt = Date.now() + 30 * 60 * 1000; saveSession(); } }
@@ -1101,7 +1101,7 @@ async function pollLoop() {
   setTimeout(pollLoop, delay);
 }
 function startApp() {
-  masterOn = false; show("feedView"); $("title").textContent = "Payment Inbox · " + session.name;
+  masterOn = false; show("feedView"); $("title").textContent = "Delivery Inbox · " + session.name;
   $("adminHint").classList.toggle("hidden", session.userType !== "admin");
   const c = cacheGet("pi_feed"); if (c) { feed = c.chats || []; skew = c.skew || 0; deleteMinutes = c.deleteMinutes || 30; }
   renderFeed(); loadFeed(); flushOutbox(true);
