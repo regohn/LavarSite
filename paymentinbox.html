@@ -204,7 +204,7 @@
       <select id="mStatus"><option value="">All statuses</option></select>
       <div class="seg" id="mSeg"><button data-g="day">Day</button><button data-g="week">Week</button><button data-g="month">Month</button></div>
       <button class="ghost small" id="mCollapse">Collapse all</button><button class="ghost small" id="mExpand">Expand all</button>
-      <input id="mCust" type="text" list="mCustList" placeholder="Customer" style="max-width:150px" /><datalist id="mCustList"></datalist>
+      <input id="mCust" type="text" list="mCustList" placeholder="Customer" style="max-width:150px" /><datalist id="mCustList"></datalist> <button id="mCustX" class="ghost small" title="Clear the customer filter" style="display:none">✕</button>
       <input id="mFilter" type="text" placeholder="🔍 JO# / customer / ref" />
       <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input type="checkbox" id="mHist"> Include deliveries from previous tool</label><span id="mHistNote" class="hint" style="margin:0">Deliveries made in new tool</span>
       <span id="mCount" class="hint" style="margin:0"></span>
@@ -244,7 +244,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-14-17";
+const PAGE_VERSION = "2026-12-15-1";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -870,7 +870,17 @@ $("masterBtn").onclick = toggleMaster;
 $("mSeg").querySelectorAll("button").forEach(b => b.onclick = () => { groupMode = b.dataset.g; localStorage.setItem("pi_group", groupMode); renderMaster(); });
 $("mHead").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.s; mSort = { key: k, dir: mSort.key === k ? -mSort.dir : (k === "time" || k === "amount" ? -1 : 1) }; renderMaster(); });
 $("mFilter").addEventListener("input", renderMaster);
-$("mCust").addEventListener("input", renderMaster);
+// The browser filters a drop-down by the text already in the box, so after picking a customer it only offered that one name.
+// On focus the box is emptied (the filter itself is unchanged) so every name shows; leaving it empty puts the chosen name back.
+let mCustKeep = "";
+const mCustEl = $("mCust"), mCustXEl = $("mCustX");
+const mCustSync = () => { mCustXEl.style.display = (mCustEl.value || mCustKeep) ? "" : "none"; };
+mCustEl.addEventListener("focus", () => { mCustKeep = mCustEl.value; if (mCustKeep) mCustEl.value = ""; mCustSync(); });
+mCustEl.addEventListener("input", () => { mCustKeep = ""; renderMaster(); mCustSync(); });
+mCustEl.addEventListener("change", () => { mCustKeep = ""; mCustSync(); });
+mCustEl.addEventListener("blur", () => { if (!mCustEl.value && mCustKeep) mCustEl.value = mCustKeep; mCustKeep = ""; mCustSync(); });
+mCustXEl.addEventListener("mousedown", ev => ev.preventDefault());
+mCustXEl.addEventListener("click", () => { mCustKeep = ""; mCustEl.value = ""; renderMaster(); mCustSync(); });
 $("mHist").onchange = () => { $("mHistNote").classList.toggle("hidden", $("mHist").checked); loadMaster(); };
 $("mCollapse").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.add(k)); mOpen.clear(); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); };
 $("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };
