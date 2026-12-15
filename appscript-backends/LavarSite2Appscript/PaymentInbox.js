@@ -979,6 +979,13 @@ function piDupCheck_(ref) {
     var d = JSON.parse(r.getContentText());
     if (d.result === 'success' && d.data && d.data.length) return { jor: d.data[0].jor, customer: d.data[0].customerName };
   } catch (e) { Logger.log('dup check failed: ' + e); }
+  // Refs with letters (Other Online Banking): the same ref in another upper/lower case counts as already used. Compared trimmed and case-insensitive on the Delivery tab.
+  if (/[A-Za-z]/.test(ref)) {
+    try {
+      var want = String(ref).trim().toLowerCase(), map = piDeliveryRefMap_();
+      for (var jo in map) if (String(map[jo]).trim().toLowerCase() === want) return { jor: jo, customer: '' };
+    } catch (e2) { Logger.log('dup check (letters) failed: ' + e2); }
+  }
   return null;
 }
 
@@ -999,7 +1006,7 @@ function piProcessOne_(sh, m) {
   var reads = [];
   for (var i = 0; i < ids.length; i++) {
     var blob = DriveApp.getFileById(ids[i]).getBlob();
-    var out = analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType());
+    var out = analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), chosenType === 'Other Online Banking');
     var parsed = JSON.parse(out.getContent());
     if (parsed.error) throw new Error(parsed.error);
     parsed.fileId = ids[i];
@@ -1033,11 +1040,12 @@ function piProcessOne_(sh, m) {
       transactionDate: r0.transactionDate || '', fileId: r0.fileId });
   }
 
-  // Reference format: digits only, 6 to 50 (a NOREF placeholder is exempt)
+  // Reference format: G-Cash = digits only, 6 to 50. Other Online Banking = letters, numbers and symbols, 6 to 50 characters. (A NOREF placeholder is exempt.)
   if (!noRef) {
     for (var fi = 0; fi < payments.length; fi++) {
-      if (!/^\d{6,50}$/.test(payments[fi].ref)) {
-        piFinish_(sh, m, 'Rejected', 'Reference # "' + payments[fi].ref + '" is not valid. It must be numbers only, 6 to 50 digits.\nUpload not allowed. Nothing was saved. Send a clearer screenshot.',
+      var refOk = chosenType === 'Other Online Banking' ? /^[\x21-\x7E]{6,50}$/.test(payments[fi].ref) : /^\d{6,50}$/.test(payments[fi].ref);
+      if (!refOk) {
+        piFinish_(sh, m, 'Rejected', 'Reference # "' + payments[fi].ref + '" is not valid. It must be ' + (chosenType === 'Other Online Banking' ? 'letters, numbers or symbols, 6 to 50 characters, no spaces.' : 'numbers only, 6 to 50 digits.') + '\nUpload not allowed. Nothing was saved. Send a clearer screenshot.',
           { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), LastError: '' });
         return;
       }
