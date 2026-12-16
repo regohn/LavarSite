@@ -1041,6 +1041,14 @@ function piProcessOne_(sh, m) {
       transactionDate: r0.transactionDate || '', fileId: r0.fileId });
   }
 
+  // G-Cash was chosen but the screenshot is clearly another bank/e-wallet (read as Other Online Banking, or the ref has letters): treat it as Other Online Banking instead of rejecting it.
+  var autoSwitched = false;
+  if (!noRef && chosenType === 'G-Cash' && payments.some(function (x) { return x.readType === 'Other Online Banking' || /[^0-9]/.test(x.ref); })) {
+    chosenType = 'Other Online Banking';
+    payments.forEach(function (x) { x.paymentType = chosenType; });
+    autoSwitched = true;
+  }
+
   // Reference format: G-Cash = digits only, 6 to 50. Other Online Banking = letters, numbers and symbols, 6 to 50 characters. (A NOREF placeholder is exempt.)
   if (!noRef) {
     for (var fi = 0; fi < payments.length; fi++) {
@@ -1091,7 +1099,8 @@ function piProcessOne_(sh, m) {
     warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
   }
   var readType = String(payments[0].readType || '');
-  if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
+  if (autoSwitched) warn.push('You chose G-Cash, but this is not a GCash receipt. It will be saved as Other Online Payment. Press Not right if that is wrong.');
+  else if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
     warn.push('You chose ' + piPayLabel_(chosenType) + ' but the screenshot looks like ' + piPayLabel_(readType) + '. It will be saved as ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
   }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
