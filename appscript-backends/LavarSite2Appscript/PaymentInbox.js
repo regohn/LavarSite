@@ -1041,6 +1041,19 @@ function piProcessOne_(sh, m) {
       transactionDate: r0.transactionDate || '', fileId: r0.fileId });
   }
 
+  // Whatever the user picked, the screenshot decides: a GCash receipt is G-Cash, any other bank / e-wallet is Other Online Banking.
+  // (A ref with letters or symbols can only be Other Online Banking.) The type is corrected here and the user is told in the chat.
+  var pickedType = chosenType, autoSwitched = false;
+  var readT = String((payments[0] && payments[0].readType) || '');
+  var wantType = chosenType;
+  if (readT === 'G-Cash' || readT === 'Other Online Banking') wantType = readT;
+  else if (!noRef && chosenType === 'G-Cash' && payments.some(function (x) { return /[^0-9]/.test(x.ref); })) wantType = 'Other Online Banking';
+  if (wantType !== chosenType) {
+    chosenType = wantType;
+    payments.forEach(function (x) { x.paymentType = chosenType; });
+    autoSwitched = true;
+  }
+
   // Reference format: G-Cash = digits only, 6 to 50. Other Online Banking = letters, numbers and symbols, 6 to 50 characters. (A NOREF placeholder is exempt.)
   if (!noRef) {
     for (var fi = 0; fi < payments.length; fi++) {
@@ -1091,7 +1104,8 @@ function piProcessOne_(sh, m) {
     warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
   }
   var readType = String(payments[0].readType || '');
-  if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
+  if (autoSwitched) warn.push('You chose ' + piPayLabel_(pickedType) + ', but this screenshot is ' + (chosenType === 'G-Cash' ? 'a GCash receipt' : 'not a GCash receipt (another bank or e-wallet)') + '. I changed the payment type to ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
+  else if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
     warn.push('You chose ' + piPayLabel_(chosenType) + ' but the screenshot looks like ' + piPayLabel_(readType) + '. It will be saved as ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
   }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
@@ -1150,6 +1164,7 @@ function piProcessOne_(sh, m) {
     return piPayLabel_(x.paymentType) + ' · Ref ' + x.ref + ' · ' + piPeso_(x.amount) + (x.transactionDate ? ' · ' + x.transactionDate : '');
   }).join('\n');
   var cells = { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Flags: JSON.stringify(flags), Customer: customer, LastError: '' };
+  if (autoSwitched) cells.PaymentType = chosenType;      // the chat now shows the corrected type
 
   if (review.length) {
     piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\n' + deliveryLines.join('\n') + '\n\nNeeds review first:\n- ' + review.join('\n- '), cells);
