@@ -16,7 +16,8 @@ function doGet(e) {
 /**
  * Handle uploaded CSV data
  */
-function processCSV(csvData, fileName) {
+function processCSV(csvData, fileName, opts) {
+  const quiet = !!(opts && opts.quiet);
   const safeFileName = String(fileName || "POS_Upload.csv");
 
   try {
@@ -83,7 +84,12 @@ function processCSV(csvData, fileName) {
       : "Successful Load: no valid dates found in column B";
 
     // Keep a private Drive copy of every accepted upload (best-effort, never blocks the load).
-    const copy = saveCopyToDrive_("ACCEPTED_FOLDER_ID", ACCEPTED_FOLDER_NAME,
+    // Scheduled pushes from the shop app keep only the first copy of each day.
+    const today = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd");
+    const props = PropertiesService.getScriptProperties();
+    const keepCopy = !quiet || props.getProperty("APP_PUSH_COPY_DAY") !== today;
+    if (quiet && keepCopy) props.setProperty("APP_PUSH_COPY_DAY", today);
+    const copy = !keepCopy ? { url: "", error: "" } : saveCopyToDrive_("ACCEPTED_FOLDER_ID", ACCEPTED_FOLDER_NAME,
       Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd HHmmss") + " - " + safeFileName,
       String(csvData), "Accepted POS upload. " + rangeText);
     trashOldAcceptedCopies_();
@@ -94,11 +100,12 @@ function processCSV(csvData, fileName) {
       rowsLoaded: normalizedRows.length,
       fileName: safeFileName,
       status: "Success",
-      notes: "",
+      notes: quiet ? "Sent by the shop app" : "",
       link: copy.url
     });
 
-    // Email the original uploaded file as an attachment.
+    // Email the original uploaded file as an attachment (not for scheduled pushes from the shop app).
+    if (!quiet) {
     const csvBlob = Utilities.newBlob(csvData, "text/csv", safeFileName);
     GmailApp.sendEmail(
       "willmarbrin@gmail.com",
@@ -106,6 +113,7 @@ function processCSV(csvData, fileName) {
       rangeText,
       { attachments: [csvBlob] }
     );
+    }
 
     return {
       success: true,
@@ -393,4 +401,63 @@ function parseDisplayedDate(value) {
 function formatDate(date) {
   if (!date) return "";
   return Utilities.formatDate(date, "Asia/Manila", "yyyy-MM-dd");
+}
+
+/**
+ * Scheduled push from the Lavar shop app (HP laptop): POST JSON { key, csv, fileName }.
+ * Same load as the upload page, after the same date rule (must start on or before the 3rd of
+ * last month, Asia/Manila). No email (the page still emails); one Drive copy per day.
+ * The key lives in Script Property APP_PUSH_KEY: run setupAppPush() once in the editor.
+ */
+function doPost(e) {
+  const out = o => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+  let body;
+  try { body = JSON.parse(e && e.postData && e.postData.contents || "{}"); } catch (err) { return out({ ok: false, error: "Bad request" }); }
+  const key = PropertiesService.getScriptProperties().getProperty("APP_PUSH_KEY");
+  if (!key || String(body.key || "") !== key) return out({ ok: false, error: "Wrong key" });
+  const csv = String(body.csv || "");
+  const check = appPushDateCheck_(csv);
+  if (!check.ok) {
+    try { appendUploadHistory({ timestamp: new Date(), dateRange: "", rowsLoaded: 0, fileName: String(body.fileName || "app push"), status: "Failed", notes: "Shop app push refused: " + check.reason }); } catch (err) {}
+    return out({ ok: false, error: check.reason });
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(60000)) return out({ ok: false, error: "Another upload is running" });
+  try {
+    const r = processCSV(csv, String(body.fileName || "Lavar app push.csv"), { quiet: true });
+    return out({ ok: true, message: r.message, rows: r.rowsLoaded });
+  } catch (err) {
+    return out({ ok: false, error: String(err && err.message || err) });
+  } finally { lock.releaseLock(); }
+}
+
+// Earliest DATE CREATED (yyyy-mm-dd ...) must be on or before the 3rd of last month (Asia/Manila).
+function appPushDateCheck_(csv) {
+  const rows = parseCsvToArray(csv);
+  if (!rows.length) return { ok: false, reason: "Empty file" };
+  let col = rows[0].findIndex(h => /date\s*created/i.test(String(h)));
+  if (col < 0) col = 0;
+  const today = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd");
+  const y = +today.slice(0, 4), m = +today.slice(5, 7);
+  const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+  const need = py + "-" + String(pm).padStart(2, "0") + "-03";
+  let min = null, n = 0;
+  for (const r of rows) {
+    const mm = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(r[col] || "").trim());
+    if (!mm) continue;
+    const k = mm[1] + "-" + mm[2] + "-" + mm[3]; n++;
+    if (min === null || k < min) min = k;
+  }
+  if (!n) return { ok: false, reason: "No dates found in the DATE CREATED column" };
+  if (min > need) return { ok: false, reason: "The file starts " + min + "; it must start on or before " + need };
+  return { ok: true };
+}
+
+/** Run once in the editor: creates the key the shop app uses and shows it in the log. */
+function setupAppPush() {
+  const props = PropertiesService.getScriptProperties();
+  let key = props.getProperty("APP_PUSH_KEY");
+  if (!key) { key = Utilities.getUuid().replace(/-/g, ""); props.setProperty("APP_PUSH_KEY", key); }
+  Logger.log("Shop app key: " + key);
+  return key;
 }
