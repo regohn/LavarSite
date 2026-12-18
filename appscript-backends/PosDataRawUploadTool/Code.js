@@ -415,6 +415,10 @@ function doPost(e) {
   try { body = JSON.parse(e && e.postData && e.postData.contents || "{}"); } catch (err) { return out({ ok: false, error: "Bad request" }); }
   const key = PropertiesService.getScriptProperties().getProperty("APP_PUSH_KEY");
   if (!key || String(body.key || "") !== key) return out({ ok: false, error: "Wrong key" });
+  if (body.action === "portalLookup" || body.action === "portalAdd" || body.action === "portalUpdate") {
+    try { return out(Object.assign({ ok: true }, portalFromApp_(body))); }
+    catch (err) { return out({ ok: false, error: String(err && err.message || err) }); }
+  }
   if (body.action === "portalPayments") {
     try { return out({ ok: true, payments: portalPaymentsSince_(String(body.since || "")) }); }
     catch (err) { return out({ ok: false, error: String(err && err.message || err) }); }
@@ -517,6 +521,47 @@ function portalPaymentsSince_(since) {
       at: r[0] instanceof Date ? r[0].toISOString() : "", type: String(r[2] || ""), action: actions[id] || "", customer: String(r[4] || ""), comments: String(r[6] || "") });
   });
   return outRows;
+}
+
+// Shop app -> Payments Portal (Payments tab A:H). Lookup a JO's portal rows, add a cash payment, or update one.
+// Rows written here also get a ShopAppChecks "fyi" row so the app does not ask about its own entry again.
+function portalFromApp_(b) {
+  const tz = "Asia/Manila";
+  const ss = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8");
+  const sh = ss.getSheetByName("Payments");
+  const want = String(b.jo || "").replace(/[^0-9]/g, "");
+  if (!want) throw new Error("No JO#");
+  const fmt = v => v instanceof Date ? Utilities.formatDate(v, tz, "yyyy-MM-dd") : String(v || "");
+  const note = (id, action) => {
+    let ck = ss.getSheetByName("ShopAppChecks");
+    if (!ck) { ck = ss.insertSheet("ShopAppChecks"); ck.appendRow(["Timestamp", "UniqueID", "JO#", "Action", "App paid", "App date paid", "App method", "Entered amount", "Entered date"]); }
+    ck.appendRow([new Date(), id, "#" + want, action, b.amount || "", b.date || "", "shop app", b.amount || "", b.date || ""]);
+  };
+  if (b.action === "portalAdd") {
+    const lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try {
+      const id = Utilities.getUuid();
+      sh.appendRow([new Date(), String(b.date || ""), "Old JO", "#" + want, String(b.customer || ""), Number(b.amount) || 0, "From shop app (" + String(b.staff || "") + ")", id]);
+      note(id, "fyi");
+      return { id: id };
+    } finally { lock.releaseLock(); }
+  }
+  const last = sh.getLastRow();
+  const vals = last >= 2 ? sh.getRange(2, 1, last - 1, 8).getValues() : [];
+  const rows = [];
+  vals.forEach(function (r, i) {
+    if (String(r[3] || "").replace(/[^0-9]/g, "") !== want) return;
+    rows.push({ row: i + 2, id: String(r[7] || ""), date: fmt(r[1]) || fmt(r[0]), amount: Number(String(r[5]).replace(/[^0-9.\-]/g, "")) || 0,
+                type: String(r[2] || ""), customer: String(r[4] || ""), comments: String(r[6] || "") });
+  });
+  if (b.action === "portalLookup") return { rows: rows };
+  const hit = rows.filter(function (x) { return x.id && x.id === String(b.id || ""); })[0];
+  if (!hit) throw new Error("That Payments Portal row was not found");
+  sh.getRange(hit.row, 2).setValue(String(b.date || hit.date));
+  sh.getRange(hit.row, 6).setValue(Number(b.amount) || hit.amount);
+  sh.getRange(hit.row, 7).setValue((hit.comments ? hit.comments + " | " : "") + "Updated from shop app (" + String(b.staff || "") + ") was P" + hit.amount + " " + hit.date);
+  note(hit.id, "fyi");
+  return { id: hit.id };
 }
 
 function setupAppPush() {
