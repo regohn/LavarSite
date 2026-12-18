@@ -16,7 +16,8 @@ function doGet(e) {
 /**
  * Handle uploaded CSV data
  */
-function processCSV(csvData, fileName) {
+function processCSV(csvData, fileName, opts) {
+  const quiet = !!(opts && opts.quiet);
   const safeFileName = String(fileName || "POS_Upload.csv");
 
   try {
@@ -83,7 +84,12 @@ function processCSV(csvData, fileName) {
       : "Successful Load: no valid dates found in column B";
 
     // Keep a private Drive copy of every accepted upload (best-effort, never blocks the load).
-    const copy = saveCopyToDrive_("ACCEPTED_FOLDER_ID", ACCEPTED_FOLDER_NAME,
+    // Scheduled pushes from the shop app keep only the first copy of each day.
+    const today = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd");
+    const props = PropertiesService.getScriptProperties();
+    const keepCopy = !quiet || props.getProperty("APP_PUSH_COPY_DAY") !== today;
+    if (quiet && keepCopy) props.setProperty("APP_PUSH_COPY_DAY", today);
+    const copy = !keepCopy ? { url: "", error: "" } : saveCopyToDrive_("ACCEPTED_FOLDER_ID", ACCEPTED_FOLDER_NAME,
       Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd HHmmss") + " - " + safeFileName,
       String(csvData), "Accepted POS upload. " + rangeText);
     trashOldAcceptedCopies_();
@@ -94,11 +100,12 @@ function processCSV(csvData, fileName) {
       rowsLoaded: normalizedRows.length,
       fileName: safeFileName,
       status: "Success",
-      notes: "",
+      notes: quiet ? "Sent by the shop app" : "",
       link: copy.url
     });
 
-    // Email the original uploaded file as an attachment.
+    // Email the original uploaded file as an attachment (not for scheduled pushes from the shop app).
+    if (!quiet) {
     const csvBlob = Utilities.newBlob(csvData, "text/csv", safeFileName);
     GmailApp.sendEmail(
       "willmarbrin@gmail.com",
@@ -106,6 +113,7 @@ function processCSV(csvData, fileName) {
       rangeText,
       { attachments: [csvBlob] }
     );
+    }
 
     return {
       success: true,
@@ -393,4 +401,174 @@ function parseDisplayedDate(value) {
 function formatDate(date) {
   if (!date) return "";
   return Utilities.formatDate(date, "Asia/Manila", "yyyy-MM-dd");
+}
+
+/**
+ * Scheduled push from the Lavar shop app (HP laptop): POST JSON { key, csv, fileName }.
+ * Same load as the upload page, after the same date rule (must start on or before the 3rd of
+ * last month, Asia/Manila). No email (the page still emails); one Drive copy per day.
+ * The key lives in Script Property APP_PUSH_KEY: run setupAppPush() once in the editor.
+ */
+function doPost(e) {
+  const out = o => ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+  let body;
+  try { body = JSON.parse(e && e.postData && e.postData.contents || "{}"); } catch (err) { return out({ ok: false, error: "Bad request" }); }
+  const key = PropertiesService.getScriptProperties().getProperty("APP_PUSH_KEY");
+  if (!key || String(body.key || "") !== key) return out({ ok: false, error: "Wrong key" });
+  if (body.action === "portalLookup" || body.action === "portalAdd" || body.action === "portalUpdate") {
+    try { return out(Object.assign({ ok: true }, portalFromApp_(body))); }
+    catch (err) { return out({ ok: false, error: String(err && err.message || err) }); }
+  }
+  if (body.action === "portalPayments") {
+    try { return out({ ok: true, payments: portalPaymentsSince_(String(body.since || "")) }); }
+    catch (err) { return out({ ok: false, error: String(err && err.message || err) }); }
+  }
+  const csv = String(body.csv || "");
+  const check = appPushDateCheck_(csv);
+  if (!check.ok) {
+    try { appendUploadHistory({ timestamp: new Date(), dateRange: "", rowsLoaded: 0, fileName: String(body.fileName || "app push"), status: "Failed", notes: "Shop app push refused: " + check.reason }); } catch (err) {}
+    return out({ ok: false, error: check.reason });
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(60000)) return out({ ok: false, error: "Another upload is running" });
+  try {
+    const r = processCSV(csv, String(body.fileName || "Lavar app push.csv"), { quiet: true });
+    const portal = schedulePortalCopy_();
+    return out({ ok: true, message: r.message + (portal ? "" : " (portal copy not scheduled: run setupAppPush once in the editor)"), rows: r.rowsLoaded });
+  } catch (err) {
+    return out({ ok: false, error: String(err && err.message || err) });
+  } finally { lock.releaseLock(); }
+}
+
+// Earliest DATE CREATED (yyyy-mm-dd ...) must be on or before the 3rd of last month (Asia/Manila).
+function appPushDateCheck_(csv) {
+  const rows = parseCsvToArray(csv);
+  if (!rows.length) return { ok: false, reason: "Empty file" };
+  let col = rows[0].findIndex(h => /date\s*created/i.test(String(h)));
+  if (col < 0) col = 0;
+  const today = Utilities.formatDate(new Date(), "Asia/Manila", "yyyy-MM-dd");
+  const y = +today.slice(0, 4), m = +today.slice(5, 7);
+  const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+  const need = py + "-" + String(pm).padStart(2, "0") + "-03";
+  let min = null, n = 0;
+  for (const r of rows) {
+    const mm = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(r[col] || "").trim());
+    if (!mm) continue;
+    const k = mm[1] + "-" + mm[2] + "-" + mm[3]; n++;
+    if (min === null || k < min) min = k;
+  }
+  if (!n) return { ok: false, reason: "No dates found in the DATE CREATED column" };
+  if (min > need) return { ok: false, reason: "The file starts " + min + "; it must start on or before " + need };
+  return { ok: true };
+}
+
+/** Run once in the editor: creates the key the shop app uses and shows it in the log. */
+// After an app send, copy Freebie Combined -> LavarPOSRaw tblQueryUnionRAWALL about 2 minutes later
+// (same as the UnreportedCaptureRaw script's hourly captureCombinedToUnreported), so the Payments Portal
+// sees the new J.O.s without waiting for that hourly run. The delay lets Combined's formulas catch up.
+function schedulePortalCopy_() {
+  try {
+    const pending = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === "copyCombinedForPortal"; });
+    if (!pending) ScriptApp.newTrigger("copyCombinedForPortal").timeBased().after(2 * 60 * 1000).create();
+    return true;
+  } catch (err) { Logger.log("schedulePortalCopy_: " + err); return false; }
+}
+
+function copyCombinedForPortal() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === "copyCombinedForPortal") ScriptApp.deleteTrigger(t); });
+  const NUM_COLS = 24, FILTER_COL = 9; // A:X; col J must be "SERVICE NAME" (the J.O.'s own row)
+  const src = SpreadsheetApp.openById("1lgYM5Vi5Atkn2mB28ONnvWVXzNNBTOkCrD2OeSec-bA").getSheetByName("Combined");
+  const tgt = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName("tblQueryUnionRAWALL");
+  if (!src || !tgt) throw new Error("Combined or tblQueryUnionRAWALL tab not found");
+  const lastRow = src.getLastRow();
+  if (lastRow < 2) return;
+  const data = src.getRange(1, 1, lastRow, NUM_COLS).getValues();
+  const rows = data.slice(1).filter(function (r) { return String(r[FILTER_COL]).trim().toLowerCase() === "service name"; });
+  if (!rows.length) { Logger.log("copyCombinedForPortal: Combined had no J.O. rows, nothing changed"); return; }
+  const output = [data[0]].concat(rows);
+  tgt.getRange(1, 1, Math.max(tgt.getMaxRows(), 1), NUM_COLS).clearContent();
+  if (tgt.getMaxRows() < output.length) tgt.insertRowsAfter(tgt.getMaxRows(), output.length - tgt.getMaxRows());
+  tgt.getRange(1, 1, output.length, NUM_COLS).setValues(output);
+  SpreadsheetApp.flush();
+  Logger.log("copyCombinedForPortal: " + rows.length + " J.O.s copied");
+}
+
+// Payments Portal cash payments (LavarPaymentsFile > Payments, A:H = Timestamp, Date, Payment Type, JO#,
+// Customer, Amount, Comments, UniqueID) with a JO# and a Date on/after `since` (yyyy-mm-dd), for the shop app.
+function portalPaymentsSince_(since) {
+  const tz = "Asia/Manila";
+  const sh = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8").getSheetByName("Payments");
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const vals = sh.getRange(2, 1, last - 1, 8).getValues();
+  const ymd = v => {
+    if (v instanceof Date) return Utilities.formatDate(v, tz, "yyyy-MM-dd");
+    const t = String(v || "").trim(); let m;
+    if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2);
+    if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return m[3] + "-" + ("0" + m[1]).slice(-2) + "-" + ("0" + m[2]).slice(-2);
+    return "";
+  };
+  const actions = {};
+  const ck = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8").getSheetByName("ShopAppChecks");
+  if (ck && ck.getLastRow() >= 2) ck.getRange(2, 2, ck.getLastRow() - 1, 3).getValues().forEach(function (r) { if (r[0]) actions[String(r[0]).trim()] = String(r[2] || ""); });
+  const outRows = [];
+  vals.forEach(function (r) {
+    const id = String(r[7] || "").trim(), jo = String(r[3] || "").replace(/[^0-9]/g, "");
+    const amount = Number(String(r[5]).replace(/[^0-9.\-]/g, "")) || 0;
+    const day = ymd(r[1]) || ymd(r[0]);
+    if (!id || !jo || !amount || !day || (since && day < since)) return;
+    outRows.push({ id: id, jo: jo, amount: amount, date: day,
+      at: r[0] instanceof Date ? r[0].toISOString() : "", type: String(r[2] || ""), action: actions[id] || "", customer: String(r[4] || ""), comments: String(r[6] || "") });
+  });
+  return outRows;
+}
+
+// Shop app -> Payments Portal (Payments tab A:H). Lookup a JO's portal rows, add a cash payment, or update one.
+// Rows written here also get a ShopAppChecks "fyi" row so the app does not ask about its own entry again.
+function portalFromApp_(b) {
+  const tz = "Asia/Manila";
+  const ss = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8");
+  const sh = ss.getSheetByName("Payments");
+  const want = String(b.jo || "").replace(/[^0-9]/g, "");
+  if (!want) throw new Error("No JO#");
+  const fmt = v => v instanceof Date ? Utilities.formatDate(v, tz, "yyyy-MM-dd") : String(v || "");
+  const note = (id, action) => {
+    let ck = ss.getSheetByName("ShopAppChecks");
+    if (!ck) { ck = ss.insertSheet("ShopAppChecks"); ck.appendRow(["Timestamp", "UniqueID", "JO#", "Action", "App paid", "App date paid", "App method", "Entered amount", "Entered date"]); }
+    ck.appendRow([new Date(), id, "#" + want, action, b.amount || "", b.date || "", "shop app", b.amount || "", b.date || ""]);
+  };
+  if (b.action === "portalAdd") {
+    const lock = LockService.getScriptLock(); lock.waitLock(20000);
+    try {
+      const id = Utilities.getUuid();
+      sh.appendRow([new Date(), String(b.date || ""), "Old JO", "#" + want, String(b.customer || ""), Number(b.amount) || 0, "From shop app (" + String(b.staff || "") + ")", id]);
+      note(id, "fyi");
+      return { id: id };
+    } finally { lock.releaseLock(); }
+  }
+  const last = sh.getLastRow();
+  const vals = last >= 2 ? sh.getRange(2, 1, last - 1, 8).getValues() : [];
+  const rows = [];
+  vals.forEach(function (r, i) {
+    if (String(r[3] || "").replace(/[^0-9]/g, "") !== want) return;
+    rows.push({ row: i + 2, id: String(r[7] || ""), date: fmt(r[1]) || fmt(r[0]), amount: Number(String(r[5]).replace(/[^0-9.\-]/g, "")) || 0,
+                type: String(r[2] || ""), customer: String(r[4] || ""), comments: String(r[6] || "") });
+  });
+  if (b.action === "portalLookup") return { rows: rows };
+  const hit = rows.filter(function (x) { return x.id && x.id === String(b.id || ""); })[0];
+  if (!hit) throw new Error("That Payments Portal row was not found");
+  sh.getRange(hit.row, 2).setValue(String(b.date || hit.date));
+  sh.getRange(hit.row, 6).setValue(Number(b.amount) || hit.amount);
+  sh.getRange(hit.row, 7).setValue((hit.comments ? hit.comments + " | " : "") + "Updated from shop app (" + String(b.staff || "") + ") was P" + hit.amount + " " + hit.date);
+  note(hit.id, "fyi");
+  return { id: hit.id };
+}
+
+function setupAppPush() {
+  ScriptApp.getProjectTriggers(); // asks for the trigger permission used by schedulePortalCopy_
+  const props = PropertiesService.getScriptProperties();
+  let key = props.getProperty("APP_PUSH_KEY");
+  if (!key) { key = Utilities.getUuid().replace(/-/g, ""); props.setProperty("APP_PUSH_KEY", key); }
+  Logger.log("Shop app key: " + key);
+  return key;
 }
