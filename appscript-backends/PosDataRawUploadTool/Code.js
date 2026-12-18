@@ -504,6 +504,9 @@ function portalPaymentsSince_(since) {
     if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return m[3] + "-" + ("0" + m[1]).slice(-2) + "-" + ("0" + m[2]).slice(-2);
     return "";
   };
+  const actions = {};
+  const ck = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8").getSheetByName("ShopAppChecks");
+  if (ck && ck.getLastRow() >= 2) ck.getRange(2, 2, ck.getLastRow() - 1, 3).getValues().forEach(function (r) { if (r[0]) actions[String(r[0]).trim()] = String(r[2] || ""); });
   const outRows = [];
   vals.forEach(function (r) {
     const id = String(r[7] || "").trim(), jo = String(r[3] || "").replace(/[^0-9]/g, "");
@@ -511,7 +514,7 @@ function portalPaymentsSince_(since) {
     const day = ymd(r[1]) || ymd(r[0]);
     if (!id || !jo || !amount || !day || (since && day < since)) return;
     outRows.push({ id: id, jo: jo, amount: amount, date: day,
-      at: r[0] instanceof Date ? r[0].toISOString() : "", type: String(r[2] || ""), customer: String(r[4] || ""), comments: String(r[6] || "") });
+      at: r[0] instanceof Date ? r[0].toISOString() : "", type: String(r[2] || ""), action: actions[id] || "", customer: String(r[4] || ""), comments: String(r[6] || "") });
   });
   return outRows;
 }
