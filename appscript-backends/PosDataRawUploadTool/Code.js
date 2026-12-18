@@ -415,6 +415,10 @@ function doPost(e) {
   try { body = JSON.parse(e && e.postData && e.postData.contents || "{}"); } catch (err) { return out({ ok: false, error: "Bad request" }); }
   const key = PropertiesService.getScriptProperties().getProperty("APP_PUSH_KEY");
   if (!key || String(body.key || "") !== key) return out({ ok: false, error: "Wrong key" });
+  if (body.action === "portalPayments") {
+    try { return out({ ok: true, payments: portalPaymentsSince_(String(body.since || "")) }); }
+    catch (err) { return out({ ok: false, error: String(err && err.message || err) }); }
+  }
   const csv = String(body.csv || "");
   const check = appPushDateCheck_(csv);
   if (!check.ok) {
@@ -483,6 +487,33 @@ function copyCombinedForPortal() {
   tgt.getRange(1, 1, output.length, NUM_COLS).setValues(output);
   SpreadsheetApp.flush();
   Logger.log("copyCombinedForPortal: " + rows.length + " J.O.s copied");
+}
+
+// Payments Portal cash payments (LavarPaymentsFile > Payments, A:H = Timestamp, Date, Payment Type, JO#,
+// Customer, Amount, Comments, UniqueID) with a JO# and a Date on/after `since` (yyyy-mm-dd), for the shop app.
+function portalPaymentsSince_(since) {
+  const tz = "Asia/Manila";
+  const sh = SpreadsheetApp.openById("1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8").getSheetByName("Payments");
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const vals = sh.getRange(2, 1, last - 1, 8).getValues();
+  const ymd = v => {
+    if (v instanceof Date) return Utilities.formatDate(v, tz, "yyyy-MM-dd");
+    const t = String(v || "").trim(); let m;
+    if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2);
+    if ((m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return m[3] + "-" + ("0" + m[1]).slice(-2) + "-" + ("0" + m[2]).slice(-2);
+    return "";
+  };
+  const outRows = [];
+  vals.forEach(function (r) {
+    const id = String(r[7] || "").trim(), jo = String(r[3] || "").replace(/[^0-9]/g, "");
+    const amount = Number(String(r[5]).replace(/[^0-9.\-]/g, "")) || 0;
+    const day = ymd(r[1]) || ymd(r[0]);
+    if (!id || !jo || !amount || !day || (since && day < since)) return;
+    outRows.push({ id: id, jo: jo, amount: amount, date: day,
+      at: r[0] instanceof Date ? r[0].toISOString() : "", type: String(r[2] || ""), customer: String(r[4] || ""), comments: String(r[6] || "") });
+  });
+  return outRows;
 }
 
 function setupAppPush() {
