@@ -425,7 +425,8 @@ function doPost(e) {
   if (!lock.tryLock(60000)) return out({ ok: false, error: "Another upload is running" });
   try {
     const r = processCSV(csv, String(body.fileName || "Lavar app push.csv"), { quiet: true });
-    return out({ ok: true, message: r.message, rows: r.rowsLoaded });
+    const portal = schedulePortalCopy_();
+    return out({ ok: true, message: r.message + (portal ? "" : " (portal copy not scheduled: run setupAppPush once in the editor)"), rows: r.rowsLoaded });
   } catch (err) {
     return out({ ok: false, error: String(err && err.message || err) });
   } finally { lock.releaseLock(); }
@@ -454,7 +455,38 @@ function appPushDateCheck_(csv) {
 }
 
 /** Run once in the editor: creates the key the shop app uses and shows it in the log. */
+// After an app send, copy Freebie Combined -> LavarPOSRaw tblQueryUnionRAWALL about 2 minutes later
+// (same as the UnreportedCaptureRaw script's hourly captureCombinedToUnreported), so the Payments Portal
+// sees the new J.O.s without waiting for that hourly run. The delay lets Combined's formulas catch up.
+function schedulePortalCopy_() {
+  try {
+    const pending = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === "copyCombinedForPortal"; });
+    if (!pending) ScriptApp.newTrigger("copyCombinedForPortal").timeBased().after(2 * 60 * 1000).create();
+    return true;
+  } catch (err) { Logger.log("schedulePortalCopy_: " + err); return false; }
+}
+
+function copyCombinedForPortal() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === "copyCombinedForPortal") ScriptApp.deleteTrigger(t); });
+  const NUM_COLS = 24, FILTER_COL = 9; // A:X; col J must be "SERVICE NAME" (the J.O.'s own row)
+  const src = SpreadsheetApp.openById("1lgYM5Vi5Atkn2mB28ONnvWVXzNNBTOkCrD2OeSec-bA").getSheetByName("Combined");
+  const tgt = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName("tblQueryUnionRAWALL");
+  if (!src || !tgt) throw new Error("Combined or tblQueryUnionRAWALL tab not found");
+  const lastRow = src.getLastRow();
+  if (lastRow < 2) return;
+  const data = src.getRange(1, 1, lastRow, NUM_COLS).getValues();
+  const rows = data.slice(1).filter(function (r) { return String(r[FILTER_COL]).trim().toLowerCase() === "service name"; });
+  if (!rows.length) { Logger.log("copyCombinedForPortal: Combined had no J.O. rows, nothing changed"); return; }
+  const output = [data[0]].concat(rows);
+  tgt.getRange(1, 1, Math.max(tgt.getMaxRows(), 1), NUM_COLS).clearContent();
+  if (tgt.getMaxRows() < output.length) tgt.insertRowsAfter(tgt.getMaxRows(), output.length - tgt.getMaxRows());
+  tgt.getRange(1, 1, output.length, NUM_COLS).setValues(output);
+  SpreadsheetApp.flush();
+  Logger.log("copyCombinedForPortal: " + rows.length + " J.O.s copied");
+}
+
 function setupAppPush() {
+  ScriptApp.getProjectTriggers(); // asks for the trigger permission used by schedulePortalCopy_
   const props = PropertiesService.getScriptProperties();
   let key = props.getProperty("APP_PUSH_KEY");
   if (!key) { key = Utilities.getUuid().replace(/-/g, ""); props.setProperty("APP_PUSH_KEY", key); }
