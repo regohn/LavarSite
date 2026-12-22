@@ -54,6 +54,7 @@ function paymentInboxPost_(e) {
   try {
     if (action === 'inboxLogin') return piJson_(piLogin_(p));
     if (action === 'inboxLoginNames') return piJson_(piLoginNames_());
+    if (action === 'inboxFoldLock') return piJson_(piFoldLock_());
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
@@ -334,6 +335,28 @@ function piFindChatForJos_(jos, chats) {
 // ------------------------------------------------------------------
 //  Upload (fast: saves pictures + one row, no AI)
 // ------------------------------------------------------------------
+// ------------------------------------------------------------------
+//  Fold lock: the shop app publishes "TOO MANY UNLOGGED JOs" while the fold backlog is too big.
+//  New uploads are refused while it is on (uploads already in the chat still finish). Unreachable or stale (older than 30 min) = unlocked.
+// ------------------------------------------------------------------
+var PI_FOLDLOCK_URL = 'https://script.google.com/macros/s/AKfycbxJRJ89v5jwsUgqKYHaYvHfTf57Sfj0tNI6Lb1ixw1QE3Qm2GF6k194BVMA0e-x3UjB/exec?action=foldLock';
+
+function piFoldLock_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('pi_foldlock');
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* refetch */ } }
+  var out = { result: 'success', locked: false, reasons: [] };
+  try {
+    var r = UrlFetchApp.fetch(PI_FOLDLOCK_URL, { muteHttpExceptions: true, followRedirects: true });
+    var d = JSON.parse(r.getContentText());
+    var age = d.at ? (Date.now() - new Date(d.at).getTime()) : 0;
+    var stale = d.stale === true || (age > 30 * 60 * 1000);
+    if (d && d.locked === true && !stale) { out.locked = true; out.reasons = (d.reasons || []).map(String).slice(0, 6); }
+  } catch (e) { Logger.log('foldLock check failed (treated as unlocked): ' + e); }
+  cache.put('pi_foldlock', JSON.stringify(out), 90);
+  return out;
+}
+
 function piUpload_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -348,6 +371,9 @@ function piUpload_(p, sess) {
         return { result: 'success', uploadId: uploadId, chatId: msgs.rows[i].ChatID, duplicate: true };
       }
     }
+
+    var fl = piFoldLock_();
+    if (fl.locked) return { result: 'error', locked: true, reasons: fl.reasons, error: 'TOO MANY UNLOGGED JOs. New uploads are locked until the unfolded JOs are logged.' + (fl.reasons.length ? ' ' + fl.reasons.join(' ') : '') };
 
     var jos = piParseJos_(p.jos);
     var note = String(p.note || '').trim();
@@ -1041,6 +1067,19 @@ function piProcessOne_(sh, m) {
       transactionDate: r0.transactionDate || '', fileId: r0.fileId });
   }
 
+  // Whatever the user picked, the screenshot decides: a GCash receipt is G-Cash, any other bank / e-wallet is Other Online Banking.
+  // (A ref with letters or symbols can only be Other Online Banking.) The type is corrected here and the user is told in the chat.
+  var pickedType = chosenType, autoSwitched = false;
+  var readT = String((payments[0] && payments[0].readType) || '');
+  var wantType = chosenType;
+  if (readT === 'G-Cash' || readT === 'Other Online Banking') wantType = readT;
+  else if (!noRef && chosenType === 'G-Cash' && payments.some(function (x) { return /[^0-9]/.test(x.ref); })) wantType = 'Other Online Banking';
+  if (wantType !== chosenType) {
+    chosenType = wantType;
+    payments.forEach(function (x) { x.paymentType = chosenType; });
+    autoSwitched = true;
+  }
+
   // Reference format: G-Cash = digits only, 6 to 50. Other Online Banking = letters, numbers and symbols, 6 to 50 characters. (A NOREF placeholder is exempt.)
   if (!noRef) {
     for (var fi = 0; fi < payments.length; fi++) {
@@ -1091,7 +1130,8 @@ function piProcessOne_(sh, m) {
     warn.push('No reference number was visible in this screenshot. You may still confirm. It will be flagged (' + payments[0].ref + ') for manual verification.');
   }
   var readType = String(payments[0].readType || '');
-  if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
+  if (autoSwitched) warn.push('You chose ' + piPayLabel_(pickedType) + ', but this screenshot is ' + (chosenType === 'G-Cash' ? 'a GCash receipt' : 'not a GCash receipt (another bank or e-wallet)') + '. I changed the payment type to ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
+  else if (readType && readType !== chosenType && (readType === 'G-Cash' || readType === 'Other Online Banking')) {
     warn.push('You chose ' + piPayLabel_(chosenType) + ' but the screenshot looks like ' + piPayLabel_(readType) + '. It will be saved as ' + piPayLabel_(chosenType) + '. Press Not right if that is wrong.');
   }
   var scanned = payments.reduce(function (s, x) { return s + x.amount; }, 0);
@@ -1150,6 +1190,7 @@ function piProcessOne_(sh, m) {
     return piPayLabel_(x.paymentType) + ' · Ref ' + x.ref + ' · ' + piPeso_(x.amount) + (x.transactionDate ? ' · ' + x.transactionDate : '');
   }).join('\n');
   var cells = { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Flags: JSON.stringify(flags), Customer: customer, LastError: '' };
+  if (autoSwitched) cells.PaymentType = chosenType;      // the chat now shows the corrected type
 
   if (review.length) {
     piFinish_(sh, m, 'NeedsReview', 'I read:\n' + summary + '\n\n' + deliveryLines.join('\n') + '\n\nNeeds review first:\n- ' + review.join('\n- '), cells);
