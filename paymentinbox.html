@@ -148,6 +148,7 @@
   .adminhead { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 8px; }
   .mdet .post.ro { margin: 0 28px 0 64px; border-left: 4px solid var(--green); border-radius: 0 8px 8px 0; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
   .post.ro { margin-bottom: 0; }
+  body.foldlocked #composer, body.foldlocked [data-add] { display: none !important; }
   .post.ro .actions .btns, .post.ro [data-add] { display: none !important; }
   .jod { padding: 4px 12px 2px 50px; font-size: 11px; color: var(--mut); }
   .jod b { color: #333; }
@@ -166,6 +167,7 @@
   </div>
 
 
+  <div id="foldBanner" class="hidden" style="background:#b71c1c;color:#fff;padding:12px 14px;text-align:center;font-weight:700"></div>
   <div id="netBar" class="netbar hidden"></div>
 
   <!-- Login -->
@@ -244,7 +246,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-15-3";
+const PAGE_VERSION = "2026-12-22-1";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -257,6 +259,19 @@ async function checkVersion() {
   } catch (e) { /* offline: try later */ }
 }
 checkVersion(); setInterval(checkVersion, 300000);
+// Fold lock: while the shop app says too many JOs are unlogged, new uploads are blocked (uploads already read can still be confirmed).
+async function checkFoldLock() {
+  try {
+    const res = await fetch(INBOX_URL, { method: "POST", body: new URLSearchParams({ action: "inboxFoldLock" }), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+    const d = await res.json();
+    const on = !!(d && d.locked);
+    document.body.classList.toggle("foldlocked", on);
+    const b = document.getElementById("foldBanner");
+    b.classList.toggle("hidden", !on);
+    b.innerHTML = on ? `<div style="font-size:18px">🔒 TOO MANY UNLOGGED JOs</div>${(d.reasons || []).map(x => `<div style="font-weight:400;font-size:12px;margin-top:3px">${esc(x)}</div>`).join("")}<div style="font-weight:400;font-size:12px;margin-top:6px">New uploads are locked until the folding is caught up. Uploads already read can still be confirmed.</div>` : "";
+  } catch (e) { /* unreachable = unlocked */ }
+}
+setTimeout(checkFoldLock, 0); setInterval(checkFoldLock, 180000);
 const INBOX_URL = "https://script.google.com/macros/s/AKfycbz0JBUrLNAj5kExsCSnOcRGuuHTrMhJfjdCNsTUuOOnSRbUCq1F63dZ95u-S8eXyO-b/exec";
 const STATUS_LABEL = {
   Sending: "Sending", Waiting: "Waiting for signal", Queued: "Received, waiting to be read", Reading: "Reading the screenshot",

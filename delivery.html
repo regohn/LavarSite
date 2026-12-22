@@ -1751,5 +1751,27 @@
       setupPaymentRefValidation('gcashInfo', 'gcashLookupMsg', 'alphanumeric');
 
     </script>
+    <script>
+      // Fold lock: while the shop app says too many JOs are unlogged, the whole Delivery page is blocked.
+      // Unreachable or stale (older than 30 min) = unlocked.
+      (function () {
+        var URL_ = "https://script.google.com/macros/s/AKfycbxJRJ89v5jwsUgqKYHaYvHfTf57Sfj0tNI6Lb1ixw1QE3Qm2GF6k194BVMA0e-x3UjB/exec?action=foldLock";
+        function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+        function apply(d) {
+          var age = d && d.at ? Date.now() - new Date(d.at).getTime() : 0;
+          var on = !!(d && d.locked === true && d.stale !== true && !(age > 30 * 60 * 1000));
+          var el = document.getElementById("foldLockOverlay");
+          if (!on) { if (el) el.remove(); return; }
+          if (!el) { el = document.createElement("div"); el.id = "foldLockOverlay"; el.style.cssText = "position:fixed;left:0;top:0;width:100%;height:100%;z-index:99999;background:#b71c1c;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;overflow:auto"; document.body.appendChild(el); }
+          el.innerHTML = '<div style="font-size:28px;font-weight:800">\uD83D\uDD12 TOO MANY UNLOGGED JOs</div>' +
+            (d.reasons || []).map(function (x) { return '<div style="font-size:15px;margin-top:8px;max-width:560px">' + esc(x) + '</div>'; }).join("") +
+            '<div style="font-size:14px;margin-top:16px;max-width:560px">Deliveries are locked until the unfolded JOs are logged. Please fold and log them first.</div>';
+        }
+        function check() {
+          fetch(URL_).then(function (r) { return r.json(); }).then(apply).catch(function () { /* unreachable = unlocked */ });
+        }
+        check(); setInterval(check, 180000);
+      })();
+    </script>
   </body>
 </html>

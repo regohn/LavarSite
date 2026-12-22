@@ -54,6 +54,7 @@ function paymentInboxPost_(e) {
   try {
     if (action === 'inboxLogin') return piJson_(piLogin_(p));
     if (action === 'inboxLoginNames') return piJson_(piLoginNames_());
+    if (action === 'inboxFoldLock') return piJson_(piFoldLock_());
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
@@ -334,6 +335,28 @@ function piFindChatForJos_(jos, chats) {
 // ------------------------------------------------------------------
 //  Upload (fast: saves pictures + one row, no AI)
 // ------------------------------------------------------------------
+// ------------------------------------------------------------------
+//  Fold lock: the shop app publishes "TOO MANY UNLOGGED JOs" while the fold backlog is too big.
+//  New uploads are refused while it is on (uploads already in the chat still finish). Unreachable or stale (older than 30 min) = unlocked.
+// ------------------------------------------------------------------
+var PI_FOLDLOCK_URL = 'https://script.google.com/macros/s/AKfycbxJRJ89v5jwsUgqKYHaYvHfTf57Sfj0tNI6Lb1ixw1QE3Qm2GF6k194BVMA0e-x3UjB/exec?action=foldLock';
+
+function piFoldLock_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('pi_foldlock');
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* refetch */ } }
+  var out = { result: 'success', locked: false, reasons: [] };
+  try {
+    var r = UrlFetchApp.fetch(PI_FOLDLOCK_URL, { muteHttpExceptions: true, followRedirects: true });
+    var d = JSON.parse(r.getContentText());
+    var age = d.at ? (Date.now() - new Date(d.at).getTime()) : 0;
+    var stale = d.stale === true || (age > 30 * 60 * 1000);
+    if (d && d.locked === true && !stale) { out.locked = true; out.reasons = (d.reasons || []).map(String).slice(0, 6); }
+  } catch (e) { Logger.log('foldLock check failed (treated as unlocked): ' + e); }
+  cache.put('pi_foldlock', JSON.stringify(out), 90);
+  return out;
+}
+
 function piUpload_(p, sess) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -348,6 +371,9 @@ function piUpload_(p, sess) {
         return { result: 'success', uploadId: uploadId, chatId: msgs.rows[i].ChatID, duplicate: true };
       }
     }
+
+    var fl = piFoldLock_();
+    if (fl.locked) return { result: 'error', locked: true, reasons: fl.reasons, error: 'TOO MANY UNLOGGED JOs. New uploads are locked until the unfolded JOs are logged.' + (fl.reasons.length ? ' ' + fl.reasons.join(' ') : '') };
 
     var jos = piParseJos_(p.jos);
     var note = String(p.note || '').trim();
