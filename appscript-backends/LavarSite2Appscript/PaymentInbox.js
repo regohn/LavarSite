@@ -75,6 +75,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxAssocPreList') return piJson_(piAssocPreList_(p, sess));
     if (action === 'inboxAssocPreSave') return piJson_(piAssocPreSave_(p, sess));
     if (action === 'inboxRecheck') return piJson_(piRecheck_(p, sess));
+    if (action === 'inboxAdminReviewInfo') return piJson_(piAdminReviewInfo_(p, sess));
+    if (action === 'inboxAdminReview') return piJson_(piAdminReview_(p, sess));
     if (action === 'inboxCounts') return piJson_(piCounts_(sess, p));
     if (action === 'inboxMasterHistory') return piJson_(piMasterHistory_(p, sess));
     if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
@@ -839,6 +841,7 @@ function piClearRunTriggers_() {
 
 /** Every 15 minutes: un-stick rows left in Reading and start a run if work is waiting. */
 function processInboxSafety() {
+  try { piFixSameJoRejected_(true, false); } catch (e) { Logger.log('piFixSameJoRejected_ ' + e); }
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
@@ -998,19 +1001,27 @@ function piLookupJo_(jo) {
   return { jo: jo, customer: b.customer, amount: b.amount, created: b.created, uniqueId: '' };
 }
 
-function piDupCheck_(ref) {
+function piDupCheck_(ref, ownJos) {
   // Same lookup delivery.html uses ("Already used" message). 000000 is the allowed placeholder.
   if (!ref || ref === '000000') return null;
   try {
     var r = UrlFetchApp.fetch(PI_LOOKUP_URL + '?action=lookupGcashDetails&gcashRef=' + encodeURIComponent(ref), { muteHttpExceptions: true });
     var d = JSON.parse(r.getContentText());
-    if (d.result === 'success' && d.data && d.data.length) return { jor: d.data[0].jor, customer: d.data[0].customerName };
+    if (d.result === 'success' && d.data && d.data.length) {
+      // A row of THIS upload's own JO(s) is not a duplicate: it is the same payment already on that JO (for example an earlier Confirm
+      // that wrote the row but did not finish), and saving again only updates that row.
+      var own = (ownJos || []).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); });
+      for (var k = 0; k < d.data.length; k++) {
+        if (own.indexOf(String(d.data[k].jor).replace(/^#/, '').trim().toLowerCase()) < 0) return { jor: d.data[k].jor, customer: d.data[k].customerName };
+      }
+      return null;
+    }
   } catch (e) { Logger.log('dup check failed: ' + e); }
   // Refs with letters (Other Online Banking): the same ref in another upper/lower case counts as already used. Compared trimmed and case-insensitive on the Delivery tab.
   if (/[A-Za-z]/.test(ref)) {
     try {
       var want = String(ref).trim().toLowerCase(), map = piDeliveryRefMap_();
-      for (var jo in map) if (String(map[jo]).trim().toLowerCase() === want) return { jor: jo, customer: '' };
+      for (var jo in map) if (String(map[jo]).trim().toLowerCase() === want && (ownJos || []).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); }).indexOf(String(jo).replace(/^#/, '').trim().toLowerCase()) < 0) return { jor: jo, customer: '' };
     } catch (e2) { Logger.log('dup check (letters) failed: ' + e2); }
   }
   return null;
@@ -1117,7 +1128,7 @@ function piProcessOne_(sh, m) {
 
   // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
   for (var di = 0; di < payments.length && !noRef; di++) {
-    var dup = piDupCheck_(payments[di].ref);
+    var dup = piDupCheck_(payments[di].ref, jos);
     if (dup) {
       piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
         '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
@@ -1674,7 +1685,7 @@ function piSave_(sh, m, who, viaReview) {
   // last duplicate check right before saving (skipped for an approved review)
   if (!viaReview && !payments[0].noPay) {
     for (var i = 0; i < payments.length; i++) {
-      var dup = piDupCheck_(payments[i].ref);
+      var dup = piDupCheck_(payments[i].ref, jos);
       if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
     }
   }
@@ -1696,7 +1707,7 @@ function piSave_(sh, m, who, viaReview) {
     return { ok: true, uid: uids.join(','), text: 'Saved.\n' + lines.join('\n') };
   }
   payments.forEach(function (pay, idx) {
-    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : pictureUrls.slice(0, 1),
+    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : (pictureUrls.slice(idx, idx + 1).length ? pictureUrls.slice(idx, idx + 1) : pictureUrls.slice(0, 1)),
       String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery');
     uids.push(r.uid);
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
@@ -1781,6 +1792,76 @@ function piAdminList_(p) {
   return { result: 'success', items: all.map(function (m) {
     var o = piMsgOut_(m); o.customer = m.Customer; o.reason = lastSystem[String(m.ChatID)] || ''; return o;
   }) };
+}
+
+// ------------------------------------------------------------------
+//  Admin review in the chat: an admin can Confirm or Decline an upload that is Needs review.
+//  Confirm saves the Delivery row(s) as read (skips the "needs review" reasons), with the admin's name noted.
+//  A split payment (two transactions for one JO): the admin adds the second ref and amount (typed, or read from picture 2).
+// ------------------------------------------------------------------
+function piAdminReviewTarget_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { error: 'Only an admin can review.' };
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId) && r.Kind === 'upload'; })[0];
+  if (!m) return { error: 'Upload not found.' };
+  if (String(m.Status) !== 'NeedsReview') return { error: 'This upload is ' + m.Status + ', not waiting for review.' };
+  return { rows: rows, m: m };
+}
+
+function piAdminReviewInfo_(p, sess) {
+  var t = piAdminReviewTarget_(p, sess);
+  if (t.error) return { result: 'error', error: t.error };
+  var m = t.m, payments = [];
+  try { payments = JSON.parse(m.Payments || '[]'); } catch (e) { /* ignore */ }
+  var joTotal = 0;
+  piParseJos_(m.JOs).concat(piParseJos_(m.ExtraJOs)).forEach(function (jo) { try { var b = piJoBasic_(jo); if (b) joTotal += b.amount || 0; } catch (e) { /* skip */ } });
+  var ids = String(m.PictureIDs).split(',').filter(String);
+  var out = { result: 'success', payments: payments, joTotal: joTotal, pictures: ids.length, paymentType: String((payments[0] && payments[0].paymentType) || m.PaymentType || '') };
+  if (String(p.read2) === '1') {
+    if (ids.length < 2) return { result: 'error', error: 'There is no second picture to read.' };
+    var blob = DriveApp.getFileById(ids[1]).getBlob();
+    var parsed = JSON.parse(analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), out.paymentType === 'Other Online Banking').getContent());
+    if (parsed.error) return { result: 'error', error: parsed.error };
+    out.second = { ref: String(parsed.fullRefNo || parsed.shortRefNo || '').replace(/\s+/g, ''), amount: parseFloat(parsed.amount) || 0, date: parsed.transactionDate || '' };
+  }
+  return out;
+}
+
+function piAdminReview_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  PI_LOCK_HELD = true;
+  try {
+    var t = piAdminReviewTarget_(p, sess);
+    if (t.error) return { result: 'error', error: t.error };
+    var m = t.m, rows = t.rows;
+    var note = String(p.note || '').trim(), who = sess.name + ' (admin)', now = piNowIso_();
+    if (String(p.decision) === 'decline') {
+      piFinish_(rows.sheet, m, 'Rejected', 'Declined by ' + who + (note ? ': ' + note : '.') + '\nNothing was saved. Please send it again if needed.', { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now });
+      return { result: 'success', status: 'Rejected' };
+    }
+    var payments = JSON.parse(m.Payments || '[]');
+    if (!payments.length || payments[0].noPay) return { result: 'error', error: 'This upload has no payment to confirm.' };
+    var ref2 = String(p.ref2 || '').replace(/\s+/g, ''), amt2 = parseFloat(p.amount2) || 0;
+    if (ref2 || amt2) {
+      if (!ref2 || !(amt2 > 0)) return { result: 'error', error: 'For a second payment type both its ref # and its amount.' };
+      var otherBank = payments[0].paymentType === 'Other Online Banking';
+      if (!(otherBank ? /^[\x21-\x7E]{6,50}$/.test(ref2) : /^\d{6,50}$/.test(ref2))) return { result: 'error', error: 'The second ref # is not valid (' + (otherBank ? 'letters, numbers or symbols, 6 to 50 characters' : 'numbers only, 6 to 50 digits') + ').' };
+      if (payments.some(function (x) { return String(x.ref).toLowerCase() === ref2.toLowerCase(); })) return { result: 'error', error: 'The second ref # is the same as the first.' };
+      var dup2 = piDupCheck_(ref2, piParseJos_(m.JOs));
+      if (dup2) return { result: 'error', error: 'Ref ' + ref2 + ' is already used on JO ' + dup2.jor + '.' };
+      payments.push({ ref: ref2, amount: amt2, paymentType: payments[0].paymentType, readType: '', transactionDate: String(p.date2 || ''), fileId: String(m.PictureIDs).split(',')[1] || '' });
+      piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Payments: JSON.stringify(payments) });
+      m.Payments = JSON.stringify(payments);
+    }
+    var res = piSave_(rows.sheet, m, who, true);
+    if (!res.ok) return { result: 'error', error: res.text };
+    piFinish_(rows.sheet, m, 'Saved', 'Confirmed by ' + who + (note ? ' (' + note + ')' : '') + '.\n' + res.text, { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now, DeliveryUID: res.uid });
+    return { result: 'success', status: 'Saved' };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
 }
 
 function piAdminDecision_(p) {
@@ -1875,6 +1956,78 @@ function inboxDailyEmail() {
 // ------------------------------------------------------------------
 function inboxCleanupPreview() { return piCleanup_(false); }
 function inboxCleanupOldReviews() { return piCleanup_(true); }
+
+/**
+ * Uploads tagged Rejected with "Ref X was just used on JO Y" where Y is the upload's OWN JO and JO Y's Delivery row really holds ref X:
+ * the payment was saved by an earlier Confirm, so the tag becomes Saved. Other Rejected uploads are left alone.
+ * Runs by itself with the 15-minute safety trigger. Run inboxFixSameJoRejected() from the editor to do it now; it lists every Rejected
+ * "was just used / already used" upload (changed or genuine) in the tab InboxFixLog.
+ */
+function inboxFixSameJoRejected() { return piFixSameJoRejected_(true, true); }
+
+/** Runs fn and tries again (with a pause) when Google reports a timeout / "service error" on a sheet call. */
+function piRetry_(fn, label) {
+  var last = null;
+  for (var a = 1; a <= 5; a++) {
+    try { return fn(); } catch (e) {
+      last = e;
+      if (!/timed out|Service|try again|Internal error|temporar/i.test(String(e))) throw e;
+      Logger.log((label || 'call') + ' failed (try ' + a + '/5): ' + e);
+      Utilities.sleep(1500 * a);
+    }
+  }
+  throw last;
+}
+
+function piFixSameJoRejected_(apply, writeLog) {
+  var msgs = piRetry_(function () { return piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); }, 'read uploads');
+  var cand = msgs.rows.filter(function (m) { return m.Kind === 'upload' && m.Status === 'Rejected'; });
+  if (!cand.length) return 0;
+  var lastText = {};       // ChatID -> latest "Ref X ... used on JO Y" system text
+  msgs.rows.forEach(function (m) {
+    if (m.Kind === 'system' && /Ref\s+(#\s*)?\S+\s+(was just|already) used on JO\s+\S+/i.test(String(m.Text))) lastText[String(m.ChatID)] = String(m.Text);
+  });
+  var refMap = null, chats = null, changed = 0, now = piNowIso_();
+  var log = [['When', 'Uploaded', 'JO', 'Uploaded by', 'Ref', 'Used on JO', 'Result']];
+  cand.forEach(function (m) {
+    var text = lastText[String(m.ChatID)];
+    if (!text) return;
+    var mm = text.match(/Ref\s+(?:#\s*)?(\S+)\s+(?:was just|already) used on JO\s+([A-Za-z0-9_-]+)/i);
+    if (!mm) return;
+    var ref = mm[1], usedOn = mm[2].replace(/^#/, '').trim();
+    var own = piParseJos_(m.JOs).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); });
+    var result = 'genuine duplicate (ref is on another JO)';
+    if (own.indexOf(usedOn.toLowerCase()) > -1) {
+      refMap = refMap || piRetry_(function () { return piDeliveryRefMap_(); }, 'read delivery refs');
+      var saved = String(refMap[usedOn] || '').trim().toLowerCase() === ref.toLowerCase();
+      result = saved ? 'saved on its own JO: tag changed to Saved' : 'same JO, but its Delivery row does not hold this ref: left Rejected';
+      if (saved && apply) {
+        var note = 'Ref ' + ref + ' is saved on JO ' + usedOn + ' in the Delivery tab (an earlier Confirm already wrote it). Tag corrected to Saved.';
+        piRetry_(function () {
+          chats = chats || piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+          piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });       // the status goes first: a re-run skips this upload from then on
+          var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+          if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Saved', LastActivity: now, LastText: note });
+          piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: 'Saved' });
+        }, 'save upload');
+        changed++;
+      }
+    }
+    log.push([now, m.Time instanceof Date ? Utilities.formatDate(m.Time, 'Asia/Manila', 'MM/dd/yyyy HH:mm') : String(m.Time), String(m.JOs), String(m.Sender), ref, usedOn, result]);
+  });
+  if (writeLog) {
+    // the log is written last and in one go (a timeout here does not undo the fixes above); a failure only means the log tab is missing
+    try {
+      piRetry_(function () {
+        var ss = piSs_();
+        var sh = ss.getSheetByName('InboxFixLog') || ss.insertSheet('InboxFixLog');
+        sh.clearContents(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
+      }, 'write InboxFixLog');
+    } catch (e) { Logger.log('Could not write InboxFixLog: ' + e + '\n' + log.map(function (r2) { return r2.join(' · '); }).join('\n')); }
+    Logger.log('Rejected duplicate-ref uploads looked at: ' + (log.length - 1) + ', changed to Saved: ' + changed + '. See tab InboxFixLog.');
+  }
+  return changed;
+}
 
 function piCleanup_(apply) {
   var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
