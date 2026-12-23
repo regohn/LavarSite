@@ -1920,7 +1920,7 @@ function piFixSameJoRejected_(apply, writeLog) {
   cand.forEach(function (m) {
     var text = lastText[String(m.ChatID)];
     if (!text) return;
-    var mm = text.match(/Ref\s+(?:#\s*)?(\S+)\s+(?:was just|already) used on JO\s+(\S+)/i);
+    var mm = text.match(/Ref\s+(?:#\s*)?(\S+)\s+(?:was just|already) used on JO\s+([A-Za-z0-9_-]+)/i);
     if (!mm) return;
     var ref = mm[1], usedOn = mm[2].replace(/^#/, '').trim();
     var own = piParseJos_(m.JOs).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); });
