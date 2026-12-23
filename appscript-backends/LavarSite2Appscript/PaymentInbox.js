@@ -998,19 +998,27 @@ function piLookupJo_(jo) {
   return { jo: jo, customer: b.customer, amount: b.amount, created: b.created, uniqueId: '' };
 }
 
-function piDupCheck_(ref) {
+function piDupCheck_(ref, ownJos) {
   // Same lookup delivery.html uses ("Already used" message). 000000 is the allowed placeholder.
   if (!ref || ref === '000000') return null;
   try {
     var r = UrlFetchApp.fetch(PI_LOOKUP_URL + '?action=lookupGcashDetails&gcashRef=' + encodeURIComponent(ref), { muteHttpExceptions: true });
     var d = JSON.parse(r.getContentText());
-    if (d.result === 'success' && d.data && d.data.length) return { jor: d.data[0].jor, customer: d.data[0].customerName };
+    if (d.result === 'success' && d.data && d.data.length) {
+      // A row of THIS upload's own JO(s) is not a duplicate: it is the same payment already on that JO (for example an earlier Confirm
+      // that wrote the row but did not finish), and saving again only updates that row.
+      var own = (ownJos || []).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); });
+      for (var k = 0; k < d.data.length; k++) {
+        if (own.indexOf(String(d.data[k].jor).replace(/^#/, '').trim().toLowerCase()) < 0) return { jor: d.data[k].jor, customer: d.data[k].customerName };
+      }
+      return null;
+    }
   } catch (e) { Logger.log('dup check failed: ' + e); }
   // Refs with letters (Other Online Banking): the same ref in another upper/lower case counts as already used. Compared trimmed and case-insensitive on the Delivery tab.
   if (/[A-Za-z]/.test(ref)) {
     try {
       var want = String(ref).trim().toLowerCase(), map = piDeliveryRefMap_();
-      for (var jo in map) if (String(map[jo]).trim().toLowerCase() === want) return { jor: jo, customer: '' };
+      for (var jo in map) if (String(map[jo]).trim().toLowerCase() === want && (ownJos || []).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); }).indexOf(String(jo).replace(/^#/, '').trim().toLowerCase()) < 0) return { jor: jo, customer: '' };
     } catch (e2) { Logger.log('dup check (letters) failed: ' + e2); }
   }
   return null;
@@ -1117,7 +1125,7 @@ function piProcessOne_(sh, m) {
 
   // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
   for (var di = 0; di < payments.length && !noRef; di++) {
-    var dup = piDupCheck_(payments[di].ref);
+    var dup = piDupCheck_(payments[di].ref, jos);
     if (dup) {
       piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
         '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
@@ -1674,7 +1682,7 @@ function piSave_(sh, m, who, viaReview) {
   // last duplicate check right before saving (skipped for an approved review)
   if (!viaReview && !payments[0].noPay) {
     for (var i = 0; i < payments.length; i++) {
-      var dup = piDupCheck_(payments[i].ref);
+      var dup = piDupCheck_(payments[i].ref, jos);
       if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
     }
   }
