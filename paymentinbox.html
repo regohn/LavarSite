@@ -246,7 +246,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-22-1";
+const PAGE_VERSION = "2026-12-23-1";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -656,6 +656,75 @@ async function apmSave() {
   else { apm.saving = false; toast((r && r.error) || "Could not save. Try again.", 8000); apmRender(); }
 }
 
+// Admin review of a Needs review upload: Confirm as read (optionally with a second payment for a split payment) or Decline.
+let adr = null;
+function adrRender() {
+  let el = $("adrModal");
+  if (!adr) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div"); el.id = "adrModal";
+    el.style.cssText = "position:fixed;left:0;top:0;width:100%;height:100%;z-index:2000;overflow:auto;background:rgba(0,0,0,.5)";
+    document.body.appendChild(el);
+  }
+  const d = adr.data;
+  const num = v => parseFloat(String(v).replace(/[^0-9.\-]/g, "")) || 0;
+  let body = "";
+  if (adr.loading && !d) body = `<p>Loading…</p>`;
+  else if (adr.err && !d) body = `<p style="color:#c0392b">${esc(adr.err)}</p>`;
+  else {
+    const pays = d.payments || [];
+    body = `<p style="font-size:12px;margin:0 0 6px">${pays.map(p => `${esc(piPayLabelJs(p.paymentType))} · Ref ${esc(p.ref)} · ₱${num(p.amount).toFixed(2)}`).join("<br>")}</p>
+      <p id="adrTot" style="font-size:12px;margin:0 0 8px"></p>
+      <div style="border:1px solid #dde3ea;border-radius:8px;padding:8px;margin-bottom:8px">
+        <b style="font-size:12px">Second payment (only if the customer paid in two transactions)</b>
+        <div style="display:flex;gap:6px;margin:6px 0;flex-wrap:wrap">
+          <input id="adrRef2" placeholder="Second ref #" style="flex:2;min-width:140px" value="${esc(adr.ref2 || "")}">
+          <input id="adrAmt2" placeholder="Amount" style="flex:1;min-width:80px" value="${esc(adr.amount2 || "")}">
+          ${d.pictures > 1 ? `<button class="ghost small" id="adrRead2" ${adr.reading ? "disabled" : ""}>${adr.reading ? "Reading…" : "Read from picture 2"}</button>` : ""}
+        </div>
+      </div>
+      <input id="adrNote" placeholder="Note (optional, saved with the decision)" style="width:100%;box-sizing:border-box;margin-bottom:8px" value="${esc(adr.note || "")}">
+      ${adr.err ? `<p style="color:#c0392b;font-size:12px;margin:0 0 6px">${esc(adr.err)}</p>` : ""}
+      <div style="text-align:right"><button id="adrOk" ${adr.saving ? "disabled" : ""}>${adr.saving ? "Saving…" : "Confirm"}</button> <button class="ghost" id="adrNo" ${adr.saving ? "disabled" : ""} style="color:#c0392b;border-color:#c0392b">Decline</button> <button class="ghost" id="adrX">Close</button></div>`;
+  }
+  el.innerHTML = `<div style="background:#fefefe;margin:6% auto;padding:18px;border-radius:10px;width:80%;max-width:520px"><h3 style="margin:0 0 6px;color:#007bff">Admin review · JO ${esc(adr.jos || "")}</h3>${body}${(adr.loading && !d) || (adr.err && !d) ? `<div style="text-align:right"><button class="ghost" id="adrX">Close</button></div>` : ""}</div>`;
+  const keep = () => { if ($("adrRef2")) { adr.ref2 = $("adrRef2").value; adr.amount2 = $("adrAmt2").value; adr.note = $("adrNote").value; } };
+  const tot = () => {
+    const t = $("adrTot"); if (!t || !d) return;
+    const paid = (d.payments || []).reduce((a, p) => a + num(p.amount), 0) + (num(adr.amount2) > 0 && adr.ref2 ? num(adr.amount2) : 0);
+    const diff = d.joTotal - paid;
+    t.innerHTML = `JO total ₱${Number(d.joTotal || 0).toFixed(2)} · payments ₱${paid.toFixed(2)} → ` + (Math.abs(diff) <= 20 ? `<span style="color:#1d6a37">matches (difference ₱${Math.abs(diff).toFixed(2)})</span>` : `<span style="color:#c0392b">${diff > 0 ? "still ₱" + diff.toFixed(2) + " short" : "₱" + Math.abs(diff).toFixed(2) + " over"}</span>`);
+  };
+  tot();
+  const x = $("adrX"); if (x) x.onclick = () => { adr = null; adrRender(); };
+  const rd = $("adrRead2"); if (rd) rd.onclick = async () => {
+    keep(); adr.reading = true; adr.err = ""; adrRender();
+    const r = await api("inboxAdminReviewInfo", { uploadId: adr.msgId, read2: 1 }).catch(() => null);
+    adr.reading = false;
+    if (r && r.result === "success" && r.second) { adr.ref2 = r.second.ref; adr.amount2 = r.second.amount ? Number(r.second.amount).toFixed(2) : ""; adr.date2 = r.second.date; if (!r.second.ref) adr.err = "No ref # could be read from picture 2. Type it."; }
+    else adr.err = (r && r.error) || "Could not read picture 2.";
+    adrRender();
+  };
+  ["adrRef2", "adrAmt2"].forEach(id => { const i = $(id); if (i) i.oninput = () => { keep(); tot(); }; });
+  const send = async decision => {
+    keep(); adr.saving = true; adr.err = ""; adrRender();
+    const r = await api("inboxAdminReview", { uploadId: adr.msgId, decision, note: adr.note || "", ref2: adr.ref2 || "", amount2: adr.amount2 || "", date2: adr.date2 || "" }).catch(() => null);
+    if (r && r.result === "success") { adr = null; adrRender(); toast(decision === "decline" ? "Declined." : "Confirmed and saved.", 5000); reloadAll(); if (masterOn) loadMaster(); }
+    else { adr.saving = false; adr.err = (r && r.error) || "No connection. Try again."; adrRender(); }
+  };
+  const ok = $("adrOk"); if (ok) ok.onclick = () => send("approve");
+  const no = $("adrNo"); if (no) no.onclick = () => { keep(); if (confirm("Decline this upload? Nothing will be saved.")) send("decline"); };
+}
+function piPayLabelJs(t) { return t === "Other Online Banking" ? "Other Online Payment" : (t || ""); }
+async function adrOpen(msgId, jos) {
+  adr = { msgId, jos, loading: true, data: null }; adrRender();
+  const r = await api("inboxAdminReviewInfo", { uploadId: msgId }).catch(() => null);
+  if (!adr) return;
+  adr.loading = false;
+  if (r && r.result === "success") adr.data = r; else adr.err = (r && r.error) || "No connection. Try again.";
+  adrRender();
+}
+
 function postHtml(c, pend) {
   const cust = c.customer || customerFor(c.jos) || "";
   const st = chatStatus(c);
@@ -709,6 +778,8 @@ function postHtml(c, pend) {
   } else html += `<span class="note">Sending…</span>`;
   if (c.chatId && !c.hasSaved && c.messages.some(m => m.kind === "upload")) html += `<button class="ghost" data-jo="${esc(c.chatId)}|${esc(c.messages.filter(m => m.kind === "upload")[0].msgId)}|${esc(c.jos)}">Change JO#</button>`;
   const aprT = c.messages.filter(m => m.kind === "upload" && ["ReadyToConfirm", "NeedsReview"].indexOf(m.status) > -1 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" && (m.payments || []).length && !(m.payments[0] || {}).noPay).pop();
+  const admT = session && session.userType === "admin" ? c.messages.filter(m => m.kind === "upload" && m.status === "NeedsReview" && (m.payments || []).length && !(m.payments[0] || {}).noPay).pop() : null;
+  if (c.chatId && admT) html += `<button data-admrev="${esc(admT.msgId)}" data-admjos="${esc(c.jos)}">Admin review</button>`;
   if (c.chatId && aprT) html += `<button class="ghost" data-apre="${esc(aprT.msgId)}" data-apcust="${esc(cust)}">Associate JOs</button><button class="ghost" data-recheck="${esc(aprT.msgId)}">Check again</button>`;
   html += `<button class="ghost" data-add="${esc(c.jos)}">+ Add upload</button></div>`;
   return html;
@@ -728,6 +799,7 @@ function wireActions(box) {
     if (r && r.result === "success") { api("inboxKick").catch(() => {}); toast("Checking again…", 4000); reloadAll(); }
     else { b.disabled = false; toast((r && r.error) || "Could not check again. Try again.", 7000); }
   });
+  box.querySelectorAll("[data-admrev]").forEach(b => b.onclick = () => adrOpen(b.dataset.admrev, b.dataset.admjos));
   box.querySelectorAll("[data-apre]").forEach(b => b.onclick = () => apreOpen(b.dataset.apre, b.dataset.apcust));
   box.querySelectorAll("[data-acsave]").forEach(b => b.onclick = (e) => { e.stopPropagation(); adminComment(b.dataset.acsave, box); });
   box.querySelectorAll("[data-acin]").forEach(b => { b.onclick = (e) => e.stopPropagation(); b.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") adminComment(b.dataset.acin, box); }; });

@@ -75,6 +75,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxAssocPreList') return piJson_(piAssocPreList_(p, sess));
     if (action === 'inboxAssocPreSave') return piJson_(piAssocPreSave_(p, sess));
     if (action === 'inboxRecheck') return piJson_(piRecheck_(p, sess));
+    if (action === 'inboxAdminReviewInfo') return piJson_(piAdminReviewInfo_(p, sess));
+    if (action === 'inboxAdminReview') return piJson_(piAdminReview_(p, sess));
     if (action === 'inboxCounts') return piJson_(piCounts_(sess, p));
     if (action === 'inboxMasterHistory') return piJson_(piMasterHistory_(p, sess));
     if (action === 'inboxAdminComment') return piJson_(piAdminComment_(p, sess));
@@ -1705,7 +1707,7 @@ function piSave_(sh, m, who, viaReview) {
     return { ok: true, uid: uids.join(','), text: 'Saved.\n' + lines.join('\n') };
   }
   payments.forEach(function (pay, idx) {
-    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : pictureUrls.slice(0, 1),
+    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : (pictureUrls.slice(idx, idx + 1).length ? pictureUrls.slice(idx, idx + 1) : pictureUrls.slice(0, 1)),
       String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery');
     uids.push(r.uid);
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
@@ -1790,6 +1792,76 @@ function piAdminList_(p) {
   return { result: 'success', items: all.map(function (m) {
     var o = piMsgOut_(m); o.customer = m.Customer; o.reason = lastSystem[String(m.ChatID)] || ''; return o;
   }) };
+}
+
+// ------------------------------------------------------------------
+//  Admin review in the chat: an admin can Confirm or Decline an upload that is Needs review.
+//  Confirm saves the Delivery row(s) as read (skips the "needs review" reasons), with the admin's name noted.
+//  A split payment (two transactions for one JO): the admin adds the second ref and amount (typed, or read from picture 2).
+// ------------------------------------------------------------------
+function piAdminReviewTarget_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { error: 'Only an admin can review.' };
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId) && r.Kind === 'upload'; })[0];
+  if (!m) return { error: 'Upload not found.' };
+  if (String(m.Status) !== 'NeedsReview') return { error: 'This upload is ' + m.Status + ', not waiting for review.' };
+  return { rows: rows, m: m };
+}
+
+function piAdminReviewInfo_(p, sess) {
+  var t = piAdminReviewTarget_(p, sess);
+  if (t.error) return { result: 'error', error: t.error };
+  var m = t.m, payments = [];
+  try { payments = JSON.parse(m.Payments || '[]'); } catch (e) { /* ignore */ }
+  var joTotal = 0;
+  piParseJos_(m.JOs).concat(piParseJos_(m.ExtraJOs)).forEach(function (jo) { try { var b = piJoBasic_(jo); if (b) joTotal += b.amount || 0; } catch (e) { /* skip */ } });
+  var ids = String(m.PictureIDs).split(',').filter(String);
+  var out = { result: 'success', payments: payments, joTotal: joTotal, pictures: ids.length, paymentType: String((payments[0] && payments[0].paymentType) || m.PaymentType || '') };
+  if (String(p.read2) === '1') {
+    if (ids.length < 2) return { result: 'error', error: 'There is no second picture to read.' };
+    var blob = DriveApp.getFileById(ids[1]).getBlob();
+    var parsed = JSON.parse(analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), out.paymentType === 'Other Online Banking').getContent());
+    if (parsed.error) return { result: 'error', error: parsed.error };
+    out.second = { ref: String(parsed.fullRefNo || parsed.shortRefNo || '').replace(/\s+/g, ''), amount: parseFloat(parsed.amount) || 0, date: parsed.transactionDate || '' };
+  }
+  return out;
+}
+
+function piAdminReview_(p, sess) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  PI_LOCK_HELD = true;
+  try {
+    var t = piAdminReviewTarget_(p, sess);
+    if (t.error) return { result: 'error', error: t.error };
+    var m = t.m, rows = t.rows;
+    var note = String(p.note || '').trim(), who = sess.name + ' (admin)', now = piNowIso_();
+    if (String(p.decision) === 'decline') {
+      piFinish_(rows.sheet, m, 'Rejected', 'Declined by ' + who + (note ? ': ' + note : '.') + '\nNothing was saved. Please send it again if needed.', { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now });
+      return { result: 'success', status: 'Rejected' };
+    }
+    var payments = JSON.parse(m.Payments || '[]');
+    if (!payments.length || payments[0].noPay) return { result: 'error', error: 'This upload has no payment to confirm.' };
+    var ref2 = String(p.ref2 || '').replace(/\s+/g, ''), amt2 = parseFloat(p.amount2) || 0;
+    if (ref2 || amt2) {
+      if (!ref2 || !(amt2 > 0)) return { result: 'error', error: 'For a second payment type both its ref # and its amount.' };
+      var otherBank = payments[0].paymentType === 'Other Online Banking';
+      if (!(otherBank ? /^[\x21-\x7E]{6,50}$/.test(ref2) : /^\d{6,50}$/.test(ref2))) return { result: 'error', error: 'The second ref # is not valid (' + (otherBank ? 'letters, numbers or symbols, 6 to 50 characters' : 'numbers only, 6 to 50 digits') + ').' };
+      if (payments.some(function (x) { return String(x.ref).toLowerCase() === ref2.toLowerCase(); })) return { result: 'error', error: 'The second ref # is the same as the first.' };
+      var dup2 = piDupCheck_(ref2, piParseJos_(m.JOs));
+      if (dup2) return { result: 'error', error: 'Ref ' + ref2 + ' is already used on JO ' + dup2.jor + '.' };
+      payments.push({ ref: ref2, amount: amt2, paymentType: payments[0].paymentType, readType: '', transactionDate: String(p.date2 || ''), fileId: String(m.PictureIDs).split(',')[1] || '' });
+      piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Payments: JSON.stringify(payments) });
+      m.Payments = JSON.stringify(payments);
+    }
+    var res = piSave_(rows.sheet, m, who, true);
+    if (!res.ok) return { result: 'error', error: res.text };
+    piFinish_(rows.sheet, m, 'Saved', 'Confirmed by ' + who + (note ? ' (' + note + ')' : '') + '.\n' + res.text, { ReviewNote: note, ConfirmedBy: who, ConfirmedAt: now, DeliveryUID: res.uid });
+    return { result: 'success', status: 'Saved' };
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
 }
 
 function piAdminDecision_(p) {
