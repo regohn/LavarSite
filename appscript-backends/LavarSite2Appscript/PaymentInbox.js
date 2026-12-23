@@ -1893,8 +1893,22 @@ function inboxCleanupOldReviews() { return piCleanup_(true); }
  */
 function inboxFixSameJoRejected() { return piFixSameJoRejected_(true, true); }
 
+/** Runs fn and tries again (with a pause) when Google reports a timeout / "service error" on a sheet call. */
+function piRetry_(fn, label) {
+  var last = null;
+  for (var a = 1; a <= 5; a++) {
+    try { return fn(); } catch (e) {
+      last = e;
+      if (!/timed out|Service|try again|Internal error|temporar/i.test(String(e))) throw e;
+      Logger.log((label || 'call') + ' failed (try ' + a + '/5): ' + e);
+      Utilities.sleep(1500 * a);
+    }
+  }
+  throw last;
+}
+
 function piFixSameJoRejected_(apply, writeLog) {
-  var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var msgs = piRetry_(function () { return piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); }, 'read uploads');
   var cand = msgs.rows.filter(function (m) { return m.Kind === 'upload' && m.Status === 'Rejected'; });
   if (!cand.length) return 0;
   var lastText = {};       // ChatID -> latest "Ref X ... used on JO Y" system text
@@ -1912,25 +1926,32 @@ function piFixSameJoRejected_(apply, writeLog) {
     var own = piParseJos_(m.JOs).map(function (j) { return String(j).replace(/^#/, '').trim().toLowerCase(); });
     var result = 'genuine duplicate (ref is on another JO)';
     if (own.indexOf(usedOn.toLowerCase()) > -1) {
-      refMap = refMap || piDeliveryRefMap_();
+      refMap = refMap || piRetry_(function () { return piDeliveryRefMap_(); }, 'read delivery refs');
       var saved = String(refMap[usedOn] || '').trim().toLowerCase() === ref.toLowerCase();
       result = saved ? 'saved on its own JO: tag changed to Saved' : 'same JO, but its Delivery row does not hold this ref: left Rejected';
       if (saved && apply) {
         var note = 'Ref ' + ref + ' is saved on JO ' + usedOn + ' in the Delivery tab (an earlier Confirm already wrote it). Tag corrected to Saved.';
-        piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });
-        chats = chats || piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
-        var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
-        if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Saved', LastActivity: now, LastText: note });
-        piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: 'Saved' });
+        piRetry_(function () {
+          chats = chats || piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
+          piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });       // the status goes first: a re-run skips this upload from then on
+          var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
+          if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Saved', LastActivity: now, LastText: note });
+          piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: 'Saved' });
+        }, 'save upload');
         changed++;
       }
     }
     log.push([now, m.Time instanceof Date ? Utilities.formatDate(m.Time, 'Asia/Manila', 'MM/dd/yyyy HH:mm') : String(m.Time), String(m.JOs), String(m.Sender), ref, usedOn, result]);
   });
   if (writeLog) {
-    var ss = piSs_();
-    var sh = ss.getSheetByName('InboxFixLog') || ss.insertSheet('InboxFixLog');
-    sh.clear(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
+    // the log is written last and in one go (a timeout here does not undo the fixes above); a failure only means the log tab is missing
+    try {
+      piRetry_(function () {
+        var ss = piSs_();
+        var sh = ss.getSheetByName('InboxFixLog') || ss.insertSheet('InboxFixLog');
+        sh.clearContents(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
+      }, 'write InboxFixLog');
+    } catch (e) { Logger.log('Could not write InboxFixLog: ' + e + '\n' + log.map(function (r2) { return r2.join(' · '); }).join('\n')); }
     Logger.log('Rejected duplicate-ref uploads looked at: ' + (log.length - 1) + ', changed to Saved: ' + changed + '. See tab InboxFixLog.');
   }
   return changed;
