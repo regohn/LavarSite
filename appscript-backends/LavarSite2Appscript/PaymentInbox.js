@@ -2117,8 +2117,16 @@ function piToDay_(v) {
   var d = v instanceof Date ? v : new Date(String(v));
   return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
+// The calendar day of a raw-data date cell, read in the raw sheet's own time zone (a date-only cell is midnight there).
+function piDayInTz_(v, tzS) {
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    var p = Utilities.formatDate(v, tzS, 'yyyy-MM-dd').split('-');
+    return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  }
+  return piToDay_(v);
+}
 function piRefIndex_() {
-  var raw = SpreadsheetApp.openById(PI_POS_RAW_ID);
+  var raw = SpreadsheetApp.openById(PI_POS_RAW_ID), tzS = raw.getSpreadsheetTimeZone();
   var src = [
     { tab: 'Gcash', ref: 7, amt: 8, date: 1, name: 10, six: 11, label: 'GCash' },
     { tab: 'Other Online Banking', ref: 2, amt: 3, date: 1, name: 4, six: 0, label: 'Bank' }
@@ -2131,7 +2139,7 @@ function piRefIndex_() {
     var w = Math.max(s.ref, s.amt, s.date, s.name, s.six);
     var vals = piRetry_(function () { return sh.getRange(2, 1, sh.getLastRow() - 1, w).getValues(); }, 'read ' + s.tab);
     vals.forEach(function (r) {
-      var day = piToDay_(r[s.date - 1]);
+      var day = piDayInTz_(r[s.date - 1], tzS);
       if (day && (!idx.newest || day > idx.newest)) idx.newest = day;
       if (day && (!idx.newestBy[s.label] || day > idx.newestBy[s.label])) idx.newestBy[s.label] = day;
       var k = piRefKey_(r[s.ref - 1]);
@@ -2139,7 +2147,7 @@ function piRefIndex_() {
       var rawDate = r[s.date - 1];
       var o = { k: k, a: piRefAlnum_(r[s.ref - 1]), raw: String(r[s.ref - 1]), amt: Number(String(r[s.amt - 1]).replace(/,/g, '')),
         d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', iso: day ? Utilities.formatDate(day, tz, 'yyyy-MM-dd') : '',
-        t: rawDate instanceof Date && (rawDate.getHours() || rawDate.getMinutes()) ? Utilities.formatDate(rawDate, tz, 'HH:mm') : '',
+        t: rawDate instanceof Date && Utilities.formatDate(rawDate, tzS, 'HH:mm') !== '00:00' ? Utilities.formatDate(rawDate, tzS, 'HH:mm') : '',   // '' when the report only has a date
         name: String(r[s.name - 1] || ''), src: s.label };
       var six = s.six ? piRefKey_(r[s.six - 1]) : '';
       if (!idx.full[k]) idx.full[k] = [];
@@ -2187,7 +2195,7 @@ function piRefVerifyOne_(idx, ref, amt, type, uploadDay) {
 var PI_REF_SEVERITY = { NA: 0, OK: 1, OK6: 2, WAIT: 3, TYPO: 4, AMT: 5, NF: 6 };
 function piRefVerifyAll_(onRow, onlyWho) {
   var idx = piRefIndex_();
-  var tz = Session.getScriptTimeZone(), out = {}, upFull = {}, upSix = {}, upAl = {}, firstDay = '';
+  var tz = Session.getScriptTimeZone(), out = {}, upFull = {}, upSix = {}, upAl = {}, firstDay = '', upList = [];
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
     if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
     if (onlyWho && String(m.Sender || '') !== onlyWho) return;
@@ -2201,6 +2209,7 @@ function piRefVerifyAll_(onRow, onlyWho) {
       var kk = piRefKey_(ref);
       if (kk && !/^NOREF/i.test(ref)) { upFull[kk] = 1; upAl[piRefAlnum_(ref)] = 1; if (/^\d{6}$/.test(ref.trim())) upSix[kk] = 1; }
       var r = piRefVerifyOne_(idx, ref, amt, String(m.PaymentType || p.paymentType || ''), day);
+      if (kk) upList.push({ msg: m.MsgID, jos: String(m.JOs), ref: ref, k: kk, amt: amt, iso: day ? Utilities.formatDate(day, tz, 'yyyy-MM-dd') : '', r: r });
       if (onRow) onRow(m, ref, amt, r);
       if (!worst || PI_REF_SEVERITY[r.s] > PI_REF_SEVERITY[worst.s]) worst = r;   // an upload with several payments shows its worst one
     });
@@ -2210,12 +2219,43 @@ function piRefVerifyAll_(onRow, onlyWho) {
   Object.keys(idx.newestBy).forEach(function (k) { nb[k] = Utilities.formatDate(idx.newestBy[k], tz, 'MM/dd'); });
   // GCash report lines (last 45 days, from the first upload day on) that no upload in the chat carries
   var missing = [], from = new Date(Date.now() - 45 * 86400000), fromIso = Utilities.formatDate(from, tz, 'yyyy-MM-dd');
+  var delMap = null;
   idx.all.forEach(function (o) {
     if (o.src !== 'GCash' || !o.iso || o.iso < fromIso || o.iso < firstDay) return;
     if (upFull[o.k] || upAl[o.a] || (o.six && upSix[o.six])) return;
-    missing.push({ day: o.iso, t: o.t, ref: o.raw, amt: o.amt, name: o.name });
+    if (delMap === null) delMap = piDeliveryRefToJo_();
+    missing.push({ day: o.iso, t: o.t, ref: o.raw, amt: o.amt, name: o.name, note: piMissingNote_(o, upList, delMap, out) });
   });
   return { map: out, newest: nb, missing: missing };
+}
+// ref -> JO for every Delivery-tab row that holds a ref (written by the chat or by the older tool)
+function piDeliveryRefToJo_() {
+  var map = {};
+  try {
+    var id = PropertiesService.getScriptProperties().getProperty('key');
+    var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
+    var j = hdr.indexOf('jor'), g = hdr.indexOf('gcashinfo');
+    if (j < 0 || g < 0) return map;
+    var from = Math.min(j, g), to = Math.max(j, g);
+    (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + piColLetter_(from + 1) + '2:' + piColLetter_(to + 1)).values || []).forEach(function (r) {
+      var jo = String(r[j - from] == null ? '' : r[j - from]).trim(), ref = String(r[g - from] == null ? '' : r[g - from]).trim();
+      if (jo && ref && !/^NOREF/i.test(ref)) { var k = piRefKey_(ref); if (!map[k]) map[k] = jo; }
+    });
+  } catch (e) { Logger.log('piDeliveryRefToJo_ ' + e); }
+  return map;
+}
+// A short comment for one GCash report line that no chat upload carries
+function piMissingNote_(o, upList, delMap, verMap) {
+  var jo = delMap[o.k];
+  if (!jo && /^\d+$/.test(o.a)) { var tail = o.a.slice(-6); for (var dk in delMap) { if (/^\d+$/.test(dk) && dk.length > 6 && dk.slice(-6) === tail && dk.length === o.k.length) { jo = delMap[dk]; break; } } }
+  if (jo) return 'In the Delivery tab as JO ' + jo + ' (not from the chat)';
+  var i, u;
+  if (o.k.length >= 8) for (i = 0; i < upList.length; i++) { u = upList[i]; if (piOneOff_(o.k, u.k)) return 'Maybe JO ' + u.jos + ': upload ref ' + u.ref + ' is one character off (' + (u.iso || '?') + ')'; }
+  for (i = 0; i < upList.length; i++) {
+    u = upList[i];
+    if (u.amt !== null && Math.abs(u.amt - o.amt) < 0.01 && (u.r.s === 'NF' || u.r.s === 'TYPO') && u.iso && o.iso && Math.abs((new Date(u.iso) - new Date(o.iso)) / 86400000) <= 2) return 'Maybe JO ' + u.jos + ': same amount, but its ref ' + u.ref + ' is not in the report';
+  }
+  return 'Not uploaded on any day';
 }
 function piRefVerify_(p, sess) {
   // admin: every upload; staff: only their own uploads (same rule as the rest of the page)
