@@ -2163,11 +2163,12 @@ function piRefVerifyOne_(idx, ref, amt, type, uploadDay) {
   return { s: 'NF' };
 }
 var PI_REF_SEVERITY = { NA: 0, OK: 1, OK6: 2, WAIT: 3, TYPO: 4, AMT: 5, NF: 6 };
-function piRefVerifyAll_(onRow) {
+function piRefVerifyAll_(onRow, onlyWho) {
   var idx = piRefIndex_();
   var tz = Session.getScriptTimeZone(), out = {};
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
     if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
+    if (onlyWho && String(m.Sender || '') !== onlyWho) return;
     var pays = []; try { pays = m.Payments ? JSON.parse(m.Payments) : []; } catch (e) { pays = []; }
     if (!pays.length) pays = [{}];
     var tm = new Date(piIso_(m.Time)), day = isNaN(tm.getTime()) ? null : new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
@@ -2185,8 +2186,8 @@ function piRefVerifyAll_(onRow) {
   return { map: out, newest: nb };
 }
 function piRefVerify_(p, sess) {
-  if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
-  var r = piRefVerifyAll_();
+  // admin: every upload; staff: only their own uploads (same rule as the rest of the page)
+  var r = piRefVerifyAll_(null, sess.userType === 'admin' ? '' : sess.name);
   return { result: 'success', map: r.map, newest: r.newest };
 }
 
