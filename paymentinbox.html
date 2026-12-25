@@ -249,7 +249,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-25-1";
+const PAGE_VERSION = "2026-12-25-2";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -533,6 +533,15 @@ async function refreshCounts(force) {
   const parts = COUNT_LABELS.filter(([k]) => r.counts[k] > 0).map(([k, l]) => `${r.counts[k]} ${l}`);
   $("sumBox").innerHTML = parts.length ? esc(parts.join(" · ")) : `<span class="q">All saved</span>`;
 }
+let mVerMap = {}, mVerNewest = null, mVerLoaded = false, verAt = 0;
+// Staff get the same raw data check on their own uploads (the server only returns their own).
+async function ensureVerify(force) {
+  if (!session || session.userType === "admin" && masterOn) return;
+  if (!force && Date.now() - verAt < 120000) return;
+  verAt = Date.now();
+  const r = await api("inboxRefVerify").catch(() => null);
+  if (r && r.result === "success") { mVerMap = r.map || {}; mVerNewest = r.newest || null; mVerLoaded = true; if (!masterOn) renderFeed(); }
+}
 async function loadFeed() {
   refreshCounts();
   const r = await api("inboxFeed").catch(() => null);
@@ -540,6 +549,8 @@ async function loadFeed() {
   bump(); skew = (r.now || Date.now()) - Date.now(); deleteMinutes = r.deleteMinutes || 30;
   feed = r.chats; cacheSet("pi_feed", { chats: feed, skew, deleteMinutes });
   await renderFeed();
+  const missing = feed.some(c => c.messages.some(m => m.kind === "upload" && m.status !== "Deleted" && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" && !mVerMap[m.msgId]));
+  ensureVerify(missing && Date.now() - verAt > 30000);
 }
 
 // "Associate additional JO": shown on a saved upload whose screenshot amount is MORE than the JO amount.
@@ -746,6 +757,7 @@ function postHtml(c, pend) {
       const needsShot = m.paymentType !== "Cash" && m.paymentType !== "Unpaid";
       const canEdit = c.chatId && ["ReadyToConfirm", "NeedsReview", "Failed", "Queued"].indexOf(m.status) > -1;
       if (m.pictureIds && m.pictureIds.length) html += `<div class="thumbs">${m.pictureIds.map((id, i) => `<div class="thw"><div class="th"><img data-pic="${esc(id)}" alt=""><span class="lab${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? " pay" : ""}">${i === 0 && m.paymentType !== "Cash" && m.paymentType !== "Unpaid" ? "1 · Payment screenshot" : "Picture " + (i + 1)}</span>${canEdit ? `<button class="ghost" data-rep="${esc(m.msgId)}|${i}">Replace</button>` : ""}</div>${canDel ? `<button class="pdel" data-pdel="${esc(m.msgId)}|${i}|${m.pictureIds.length}|${needsShot ? 1 : 0}" title="Delete this picture">🗑</button>` : ""}</div>`).join("")}</div>`;
+      if (m.paymentType !== "Cash" && m.paymentType !== "Unpaid" && mVerMap[m.msgId]) html += `<div class="txt"><b>Raw data verified:</b> ${vfCell({ msgId: m.msgId })}</div>`;
       if (m.note) html += `<div class="txt"><b>Comments:</b> ${esc(m.note)}</div>`;
       if (m.extraJos) html += `<div class="txt"><b>Also associated:</b> JO ${esc(String(m.extraJos).replace(/,/g, ", "))}</div>`;
       if (m.adminComments) html += `<div class="txt" style="white-space:pre-wrap"><b>Admin comments:</b> ${esc(m.adminComments)}</div>`;
@@ -896,7 +908,6 @@ async function loadMaster() {
   loadVerify();
 }
 let mKeys = [], mSort = { key: "time", dir: -1 };
-let mVerMap = {}, mVerNewest = null, mVerLoaded = false;
 // Raw data verification: the backend looks each upload's ref up in the GCash / bank raw data (read only).
 const VF = { OK: ["ok", "✓ Verified"], OK6: ["ok", "✓ Verified (last 6)"], AMT: ["warn", "⚠ Amount differs"], TYPO: ["bad", "? Typo?"], WAIT: ["wait", "⏳ Not loaded yet"], NF: ["bad", "✗ Not in raw data"], NA: ["na", "—"] };
 function vfGroup(c) { return c === "OK" || c === "OK6" ? "ok" : c === "WAIT" ? "wait" : c === "NA" ? "na" : "bad"; }
