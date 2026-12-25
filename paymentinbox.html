@@ -120,7 +120,7 @@
   .composer .files .badge { position: absolute; left: 2px; bottom: 2px; background: var(--green); color: #fff; font-size: 11px; padding: 0 4px; border-radius: 4px; }
   .app.wide { max-width: 720px; }
   @media (max-width: 640px) { .mtable { font-size: 10px; } .mtable th, .mtable td { padding-left: 3px; padding-right: 3px; } .mtable col:nth-child(-n+2), .mtable tr.mrow > td:nth-child(-n+2), #mHead th:nth-child(-n+2) { display: none; }
-    .mtable col:nth-child(3) { width: 14% !important; } .mtable col:nth-child(4) { width: 15% !important; } .mtable col:nth-child(5) { width: 17% !important; } .mtable col:nth-child(6) { width: 16% !important; } .mtable col:nth-child(7) { width: 19% !important; } .mtable col:nth-child(8) { width: 19% !important; } .chip { padding: 1px 5px; font-size: 10px; } }
+    .mtable col:nth-child(3) { width: 12% !important; } .mtable col:nth-child(4) { width: 14% !important; } .mtable col:nth-child(5) { width: 27% !important; } .mtable col:nth-child(6) { width: 15% !important; } .mtable col:nth-child(7) { width: 17% !important; } .mtable col:nth-child(8) { width: 15% !important; } .chip { padding: 1px 5px; font-size: 10px; } }
   .vf { font-size: 11px; line-height: 1.25; } .vf.ok { color: #1b7a34; font-weight: 600; } .vf.warn { color: #b26a00; font-weight: 600; } .vf.bad { color: #c0392b; font-weight: 600; } .vf.wait, .vf.na { color: #78909c; }
   .mtable { width: 100%; table-layout: fixed; border-collapse: collapse; background: #fff; font-size: 11px; }
   .mtable th { background: #dfe7ee; text-align: left; padding: 6px 5px; position: sticky; top: -10px; z-index: 2; }
@@ -128,6 +128,7 @@
   .mtable th[data-s] { cursor: pointer; user-select: none; white-space: nowrap; }
   .mtable th[data-s]:hover { background: #cfdbe6; }
   .mtable td.num, .mtable th.num { text-align: right; }
+  .mtable tr.mrow > td:nth-child(4), .mtable tr.mrow > td:nth-child(5) { overflow-wrap: break-word; word-break: normal; }   /* names wrap at spaces, refs stay whole */
   .tag { display: inline-block; border-radius: 10px; padding: 1px 7px; font-size: 10px; background: #e3e7ec; color: #35414d; }
   .tag.admin { background: #e5d4f7; color: #5b2a8c; }
   .mbar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
@@ -217,7 +218,7 @@
       <span id="mCount" class="hint" style="margin:0"></span>
     </div>
     <table class="mtable">
-      <colgroup><col style="width:15.2%"><col style="width:15.2%"><col style="width:10.6%"><col style="width:6.3%"><col style="width:7.2%"><col style="width:13.5%"><col style="width:15.2%"><col style="width:16.8%"></colgroup>
+      <colgroup><col style="width:12.5%"><col style="width:10.5%"><col style="width:9.6%"><col style="width:9%"><col style="width:13.5%"><col style="width:12%"><col style="width:15%"><col style="width:17.9%"></colgroup>
       <thead><tr id="mHead"><th data-s="time">When</th><th data-s="uploader">Uploaded by</th><th data-s="jo">JO#</th><th data-s="customer">Customer</th><th data-s="ref">Ref #</th><th data-s="amount" class="num">Amount</th><th data-s="status">Status</th><th title="Does the ref exist in the GCash / bank raw data? Tick the box to show the findings."><label style="display:flex;gap:3px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="mVerDet" style="margin:1px 0 0"><span>Raw data verified</span></label></th></tr></thead>
       <tbody id="mBody"></tbody>
     </table>
@@ -251,7 +252,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-25-3";
+const PAGE_VERSION = "2026-12-25-4";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
