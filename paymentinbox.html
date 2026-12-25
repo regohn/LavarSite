@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-25-8";
+const PAGE_VERSION = "2026-12-25-9";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -918,6 +918,7 @@ let mKeys = [], mSort = { key: "time", dir: -1 };
 // Raw data verification: the backend looks each upload's ref up in the GCash / bank raw data (read only).
 const VF = { OK: ["ok", "✓ Verified"], OK6: ["ok", "✓ Verified"], AMT: ["warn", "⚠ Amount"], TYPO: ["bad", "? Typo?"], WAIT: ["wait", "⏳ Not loaded"], NF: ["bad", "✗ Not found"], NA: ["na", "—"] };
 function vfGroup(c) { return c === "OK" || c === "OK6" ? "ok" : c === "WAIT" ? "wait" : c === "NA" ? "na" : "bad"; }
+const mVfOpen = new Set();     // result cells clicked open (msgId)
 function vfDetail() { return localStorage.getItem("pi_verdet") === "1"; }
 function vfCell(x, forceDetail) {
   if (x.hist) return `<span class="vf na">—</span>`;
@@ -928,8 +929,10 @@ function vfCell(x, forceDetail) {
   if (v.f) more = `<br><small>${v.s === "TYPO" || v.s === "AMT" ? "raw has " : ""}${esc(v.src)} ${esc(v.f)} · ${v.a != null ? "₱" + Number(v.a).toFixed(2) : ""} · ${esc(v.d || "")}${v.n ? " · " + esc(v.n) : ""}</small>`;
   else if (v.s === "WAIT" && mVerNewest) more = `<br><small>raw data up to ${esc(Object.keys(mVerNewest).map(k => k + " " + mVerNewest[k]).join(", "))}</small>`;
   const tip = more.replace(/<br>|<\/?small>/g, " ").trim();
-  if (!forceDetail && !vfDetail()) return `<span class="vf ${d[0]}" title="${tip}">${d[1]}${v.s === "OK6" ? " (6)" : ""}</span>`;
-  return `<span class="vf ${d[0]}">${d[1]}${v.s === "OK6" ? " (last 6)" : ""}</span>${more}`;
+  const open = forceDetail || vfDetail() || mVfOpen.has(x.msgId);
+  const click = more && !forceDetail ? ` data-vf="${esc(x.msgId)}" style="cursor:pointer;text-decoration:underline dotted"` : "";
+  if (!open) return `<span class="vf ${d[0]}" title="${tip}"${click}>${d[1]}${v.s === "OK6" ? " (6)" : ""}</span>`;
+  return `<span class="vf ${d[0]}"${click}>${d[1]}${v.s === "OK6" ? " (last 6)" : ""}</span>${more}`;
 }
 async function loadVerify() {
   const r = await api("inboxRefVerify").catch(() => null);
@@ -989,6 +992,7 @@ function renderMaster() {
   });
   $("mBody").innerHTML = html;
   $("mBody").querySelectorAll("input[data-miss]").forEach(cb => { cb.onclick = ev => ev.stopPropagation(); cb.onchange = () => { if (cb.checked) mMissOpen.add(cb.dataset.miss); else mMissOpen.delete(cb.dataset.miss); renderMaster(); }; });
+  $("mBody").querySelectorAll("[data-vf]").forEach(el => el.onclick = ev => { ev.stopPropagation(); const id = el.dataset.vf; if (mVfOpen.has(id)) mVfOpen.delete(id); else mVfOpen.add(id); renderMaster(); });
   $("mBody").querySelectorAll(".missbox").forEach(l => l.onclick = ev => ev.stopPropagation());
   $("mBody").querySelectorAll(".mgrp").forEach(tr => tr.onclick = () => { const c = mCollapsed(); if (c.has(tr.dataset.g)) c.delete(tr.dataset.g); else c.add(tr.dataset.g); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c).slice(-400))); renderMaster(); });
   wireActions($("mBody"));
