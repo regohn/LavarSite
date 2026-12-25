@@ -2147,7 +2147,8 @@ function piRefIndex_() {
       var rawDate = r[s.date - 1];
       var o = { k: k, a: piRefAlnum_(r[s.ref - 1]), raw: String(r[s.ref - 1]), amt: Number(String(r[s.amt - 1]).replace(/,/g, '')),
         d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', iso: day ? Utilities.formatDate(day, tz, 'yyyy-MM-dd') : '',
-        t: rawDate instanceof Date && Utilities.formatDate(rawDate, tzS, 'HH:mm') !== '00:00' ? Utilities.formatDate(rawDate, tzS, 'HH:mm') : '',   // '' when the report only has a date
+        // the report import stores plain dates as 16:00 in the sheet (midnight in a US Pacific zone); that time is not a real transaction time
+        t: rawDate instanceof Date && ['00:00', '16:00'].indexOf(Utilities.formatDate(rawDate, tzS, 'HH:mm')) < 0 ? Utilities.formatDate(rawDate, tzS, 'HH:mm') : '',
         name: String(r[s.name - 1] || ''), src: s.label };
       var six = s.six ? piRefKey_(r[s.six - 1]) : '';
       if (!idx.full[k]) idx.full[k] = [];
@@ -2221,10 +2222,11 @@ function piRefVerifyAll_(onRow, onlyWho) {
   var missing = [], from = new Date(Date.now() - 45 * 86400000), fromIso = Utilities.formatDate(from, tz, 'yyyy-MM-dd');
   var delMap = null;
   idx.all.forEach(function (o) {
-    if (o.src !== 'GCash' || !o.iso || o.iso < fromIso || o.iso < firstDay) return;
+    if (!o.iso || o.iso < fromIso || o.iso < firstDay) return;
     if (upFull[o.k] || upAl[o.a] || (o.six && upSix[o.six])) return;
+    if (o.src === 'Bank' && o.a.length >= 8 && Object.keys(upAl).some(function (u) { return u.length >= 8 && (u.indexOf(o.a) > -1 || o.a.indexOf(u) > -1); })) return;   // bank refs may be saved with or without a prefix
     if (delMap === null) delMap = piDeliveryRefToJo_();
-    missing.push({ day: o.iso, t: o.t, ref: o.raw, amt: o.amt, name: o.name, note: piMissingNote_(o, upList, delMap, out) });
+    missing.push({ day: o.iso, src: o.src, t: o.t, ref: o.raw, amt: o.amt, name: o.name, note: piMissingNote_(o, upList, delMap, out) });
   });
   return { map: out, newest: nb, missing: missing };
 }
