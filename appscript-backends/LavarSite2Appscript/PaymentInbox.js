@@ -65,6 +65,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
     if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
+    if (action === 'inboxRefVerify') return piJson_(piRefVerify_(p, sess));
     if (action === 'inboxAssocList') return piJson_(piAssocList_(p, sess));
     if (action === 'inboxAssocSave') return piJson_(piAssocSave_(p, sess));
     if (action === 'inboxJoInfo') return piJson_(piJoInfo_(p));
@@ -2063,4 +2064,147 @@ function piCleanup_(apply) {
   sh.clear(); sh.getRange(1, 1, log.length, log[0].length).setValues(log);
   Logger.log((apply ? 'APPLIED' : 'PREVIEW') + ': ' + (log.length - 1) + ' Needs review rows looked at. See tab InboxCleanupLog.\n' + log.slice(1).map(function (r) { return r.join(' · '); }).join('\n'));
   return log.length - 1;
+}
+
+// ------------------------------------------------------------------
+//  Raw data check of upload refs (READ ONLY): LavarPOSRaw tabs Gcash and Other Online Banking.
+//  Codes: OK (full ref found, amount fits) | OK6 (found by the last 6 characters) | AMT (ref found, amount differs
+//  by more than 20) | TYPO (one character off a real ref) | WAIT (not found, but the upload is newer than the latest
+//  raw-data date, so the report is probably not loaded yet) | NF (not found) | NA (cash, unpaid or no ref).
+//  inboxRefVerify (admin) feeds the "Raw data verified" column of the Master view.
+//  inboxRefCheck() in the editor writes the same result to the tab InboxRefCheck.
+// ------------------------------------------------------------------
+function piRefKey_(v) {
+  var s = String(v == null ? '' : v).trim().toUpperCase();
+  if (!s) return '';
+  if (/^\d+$/.test(s)) return s.replace(/^0+/, '') || '0';
+  return s.replace(/\s+/g, '');
+}
+function piRefAlnum_(v) { return String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+function piOneOff_(a, b) {
+  if (a === b) return false;
+  var la = a.length, lb = b.length, i;
+  if (Math.abs(la - lb) > 1) return false;
+  if (la === lb) {
+    var d = [];
+    for (i = 0; i < la; i++) if (a.charAt(i) !== b.charAt(i)) { d.push(i); if (d.length > 2) return false; }
+    if (d.length === 1) return true;
+    return d.length === 2 && d[1] === d[0] + 1 && a.charAt(d[0]) === b.charAt(d[1]) && a.charAt(d[1]) === b.charAt(d[0]);
+  }
+  var s = la < lb ? a : b, l = la < lb ? b : a;
+  for (var j = 0; j < l.length; j++) if (l.slice(0, j) + l.slice(j + 1) === s) return true;
+  return false;
+}
+function piToDay_(v) {
+  var d = v instanceof Date ? v : new Date(String(v));
+  return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+function piRefIndex_() {
+  var raw = SpreadsheetApp.openById(PI_POS_RAW_ID);
+  var src = [
+    { tab: 'Gcash', ref: 7, amt: 8, date: 1, name: 10, six: 11, label: 'GCash' },
+    { tab: 'Other Online Banking', ref: 2, amt: 3, date: 1, name: 4, six: 0, label: 'Bank' }
+  ];
+  var idx = { full: {}, alnum: {}, six: {}, all: [], newest: null, newestBy: {} };
+  var tz = Session.getScriptTimeZone();
+  src.forEach(function (s) {
+    var sh = raw.getSheetByName(s.tab);
+    if (!sh || sh.getLastRow() < 2) return;
+    var w = Math.max(s.ref, s.amt, s.date, s.name, s.six);
+    var vals = piRetry_(function () { return sh.getRange(2, 1, sh.getLastRow() - 1, w).getValues(); }, 'read ' + s.tab);
+    vals.forEach(function (r) {
+      var day = piToDay_(r[s.date - 1]);
+      if (day && (!idx.newest || day > idx.newest)) idx.newest = day;
+      if (day && (!idx.newestBy[s.label] || day > idx.newestBy[s.label])) idx.newestBy[s.label] = day;
+      var k = piRefKey_(r[s.ref - 1]);
+      if (!k) return;
+      var o = { k: k, a: piRefAlnum_(r[s.ref - 1]), raw: String(r[s.ref - 1]), amt: Number(String(r[s.amt - 1]).replace(/,/g, '')),
+        d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', name: String(r[s.name - 1] || ''), src: s.label };
+      var six = s.six ? piRefKey_(r[s.six - 1]) : '';
+      if (!idx.full[k]) idx.full[k] = [];
+      idx.full[k].push(o);
+      if (o.a && !idx.alnum[o.a]) idx.alnum[o.a] = o;
+      var tail = /^\d+$/.test(o.a) ? o.a.slice(-6).replace(/^0+/, '') : '';
+      [six, tail].forEach(function (t) { if (t) { if (!idx.six[t]) idx.six[t] = []; if (idx.six[t].indexOf(o) < 0) idx.six[t].push(o); } });
+      idx.all.push(o);
+    });
+  });
+  return idx;
+}
+function piPickByAmt_(list, amt) {
+  if (!list || !list.length) return null;
+  if (amt !== null) for (var i = 0; i < list.length; i++) if (Math.abs(list[i].amt - amt) <= 20) return list[i];
+  return list[0];
+}
+// One payment of one upload -> { s: code, f: found ref, src, a: found amount, d: found date, n: found name }
+function piRefVerifyOne_(idx, ref, amt, type, uploadDay) {
+  if (type === 'Cash' || type === 'Unpaid') return { s: 'NA' };
+  var k = piRefKey_(ref);
+  if (!k || /^NOREF/i.test(String(ref))) return { s: 'NA' };
+  var al = piRefAlnum_(ref), hit = piPickByAmt_(idx.full[k], amt), code = 'OK';
+  if (!hit && idx.alnum[al]) hit = idx.alnum[al];
+  if (!hit && /^\d{6}$/.test(String(ref).trim())) { hit = piPickByAmt_(idx.six[k], amt); code = 'OK6'; }
+  if (!hit && al.length >= 8) {            // bank refs: the raw text may carry or lack a prefix
+    for (var i = 0; i < idx.all.length && !hit; i++) {
+      var b = idx.all[i].a;
+      if (b.length >= 8 && (b.indexOf(al) > -1 || al.indexOf(b) > -1)) { hit = idx.all[i]; code = 'OK'; }
+    }
+  }
+  if (hit) {
+    if (amt !== null && Math.abs(hit.amt - amt) > 20) code = 'AMT';
+    return { s: code, f: hit.raw, src: hit.src, a: hit.amt, d: hit.d, n: hit.name };
+  }
+  if (k.length >= 8) {
+    for (var j = 0; j < idx.all.length; j++) {
+      if (piOneOff_(k, idx.all[j].k)) return { s: 'TYPO', f: idx.all[j].raw, src: idx.all[j].src, a: idx.all[j].amt, d: idx.all[j].d, n: idx.all[j].name };
+    }
+  }
+  if (idx.newest && uploadDay && uploadDay > idx.newest) return { s: 'WAIT' };
+  return { s: 'NF' };
+}
+var PI_REF_SEVERITY = { NA: 0, OK: 1, OK6: 2, WAIT: 3, TYPO: 4, AMT: 5, NF: 6 };
+function piRefVerifyAll_(onRow) {
+  var idx = piRefIndex_();
+  var tz = Session.getScriptTimeZone(), out = {};
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
+    var pays = []; try { pays = m.Payments ? JSON.parse(m.Payments) : []; } catch (e) { pays = []; }
+    if (!pays.length) pays = [{}];
+    var tm = new Date(piIso_(m.Time)), day = isNaN(tm.getTime()) ? null : new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
+    var worst = null;
+    pays.forEach(function (p) {
+      var ref = String(p.ref || ''), amt = p.amount === undefined || p.amount === '' ? null : Number(p.amount);
+      var r = piRefVerifyOne_(idx, ref, amt, String(m.PaymentType || p.paymentType || ''), day);
+      if (onRow) onRow(m, ref, amt, r);
+      if (!worst || PI_REF_SEVERITY[r.s] > PI_REF_SEVERITY[worst.s]) worst = r;   // an upload with several payments shows its worst one
+    });
+    out[m.MsgID] = worst;
+  });
+  var nb = {};
+  Object.keys(idx.newestBy).forEach(function (k) { nb[k] = Utilities.formatDate(idx.newestBy[k], tz, 'MM/dd'); });
+  return { map: out, newest: nb };
+}
+function piRefVerify_(p, sess) {
+  if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  var r = piRefVerifyAll_();
+  return { result: 'success', map: r.map, newest: r.newest };
+}
+
+function inboxRefCheck() {
+  var out = [['Checked', 'Upload time', 'JO#', 'Customer', 'Uploader', 'Status', 'Ref on upload', 'Amount on upload', 'Result', 'Found ref', 'Found in', 'Found amount', 'Found date', 'Found name']];
+  var now = new Date(), tally = {};
+  piRefVerifyAll_(function (m, ref, amt, r) {
+    if (r.s === 'NA') return;
+    tally[r.s] = (tally[r.s] || 0) + 1;
+    out.push([now, piIso_(m.Time), String(m.JOs), String(m.Customer || ''), String(m.Sender || ''), String(m.Status || ''), ref, amt === null ? '' : amt, r.s,
+      r.f || '', r.src || '', r.a === undefined ? '' : r.a, r.d || '', r.n || '']);
+  });
+  var ss = piSs_();
+  var sh = ss.getSheetByName('InboxRefCheck') || ss.insertSheet('InboxRefCheck');
+  sh.clear();
+  sh.getRange(1, 1, out.length, out[0].length).setValues(out);
+  sh.getRange(1, 1, 1, out[0].length).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  Logger.log('InboxRefCheck written: ' + (out.length - 1) + ' rows ' + JSON.stringify(tally));
+  return tally;
 }
