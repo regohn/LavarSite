@@ -843,6 +843,7 @@ function piClearRunTriggers_() {
 /** Every 15 minutes: un-stick rows left in Reading and start a run if work is waiting. */
 function processInboxSafety() {
   try { piFixSameJoRejected_(true, false); } catch (e) { Logger.log('piFixSameJoRejected_ ' + e); }
+  try { piBackfillConfirmer_(); } catch (e) { Logger.log('piBackfillConfirmer_ ' + e); }
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
@@ -1966,6 +1967,22 @@ function inboxCleanupOldReviews() { return piCleanup_(true); }
  */
 function inboxFixSameJoRejected() { return piFixSameJoRejected_(true, true); }
 
+/** Uploads that the scan above changed to Saved before it recorded who confirmed them: fill in the uploader as confirmer. */
+function piBackfillConfirmer_() {
+  var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS), tagged = {}, n = 0;
+  msgs.rows.forEach(function (m) {
+    if (m.Kind === 'system' && /Tag corrected to Saved\./.test(String(m.Text))) tagged[String(m.ChatID)] = true;
+  });
+  msgs.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status !== 'Saved' || String(m.ConfirmedBy || '').trim() || !tagged[String(m.ChatID)] || !m.Sender) return;
+    piRetry_(function () { piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { ConfirmedBy: String(m.Sender), ConfirmedAt: m.Time }); }, 'backfill confirmer');
+    n++;
+  });
+  if (n) Logger.log('Confirmer filled in for ' + n + ' uploads.');
+  return n;
+}
+function inboxBackfillConfirmer() { return piBackfillConfirmer_(); }
+
 /** Runs fn and tries again (with a pause) when Google reports a timeout / "service error" on a sheet call. */
 function piRetry_(fn, label) {
   var last = null;
@@ -2006,7 +2023,8 @@ function piFixSameJoRejected_(apply, writeLog) {
         var note = 'Ref ' + ref + ' is saved on JO ' + usedOn + ' in the Delivery tab (an earlier Confirm already wrote it). Tag corrected to Saved.';
         piRetry_(function () {
           chats = chats || piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
-          piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });       // the status goes first: a re-run skips this upload from then on
+          // the uploader pressed the Confirm that wrote the Delivery row (only the owner can confirm), so the "by ..." label shows them
+          piUpdateCells_(msgs.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved', ConfirmedBy: String(m.ConfirmedBy || m.Sender || ''), ConfirmedAt: m.ConfirmedAt || m.Time });       // the status goes first: a re-run skips this upload from then on
           var c = chats.rows.filter(function (x) { return String(x.ChatID) === String(m.ChatID); })[0];
           if (c) piUpdateCells_(chats.sheet, PI_CHAT_HEADERS, c._row, { Status: 'Saved', LastActivity: now, LastText: note });
           piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: note, JOs: m.JOs, Status: 'Saved' });
