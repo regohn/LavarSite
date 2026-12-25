@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-25-7";
+const PAGE_VERSION = "2026-12-25-8";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -971,11 +971,11 @@ function renderMaster() {
   order.forEach(k => {
     const grp = groups[k], shut = closed.has(k) && !q;
     const ymd = k.charAt(0) === "d" ? k.slice(1) : "", miss = groupMode === "day" && ymd && mMiss[ymd] || [];
-    const missBox = miss.length ? `<label class="missbox" title="GCash report lines for this day that no upload in the chat carries"><input type="checkbox" data-miss="${esc(ymd)}"${mMissOpen.has(ymd) ? " checked" : ""}> GCash not in chat (${miss.length})</label>` : "";
+    const missBox = miss.length ? `<label class="missbox" title="GCash and bank report lines for this day that no upload in the chat carries"><input type="checkbox" data-miss="${esc(ymd)}"${mMissOpen.has(ymd) ? " checked" : ""}> Not in chat (${miss.length})</label>` : "";
     html += `<tr class="mgrp" data-g="${esc(k)}"><td colspan="8"><span class="arrow">${shut ? "▸" : "▾"}</span> ${esc(grp.g.label)} <span class="cnt">${grp.items.length} upload${grp.items.length === 1 ? "" : "s"}</span>${missBox}</td></tr>`;
     if (shut) return;
     if (miss.length && mMissOpen.has(ymd)) miss.slice().sort((a, b) => String(a.t).localeCompare(String(b.t))).forEach(x => {
-      html += `<tr class="mmiss"><td>${esc(x.t || "")}</td><td>GCash report</td><td></td><td>${esc(x.name || "")}</td><td>${esc(x.ref)}</td><td class="num">${x.amt === "" || x.amt == null || isNaN(Number(x.amt)) ? "" : "₱" + Number(x.amt).toFixed(2)}</td><td>Not in chat</td><td class="vf warn" style="font-weight:400">${esc(x.note || "")}</td></tr>`;
+      html += `<tr class="mmiss"><td>${esc(x.t || "")}</td><td>${x.src === "Bank" ? "Bank report" : "GCash report"}</td><td></td><td>${esc(x.name || "")}</td><td>${esc(x.ref)}</td><td class="num">${x.amt === "" || x.amt == null || isNaN(Number(x.amt)) ? "" : "₱" + Number(x.amt).toFixed(2)}</td><td>Not in chat</td><td class="vf warn" style="font-weight:400">${esc(x.note || "")}</td></tr>`;
     });
     grp.items.forEach(x => {
       const open = mOpen.has(x.msgId);
