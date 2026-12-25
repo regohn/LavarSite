@@ -2136,13 +2136,17 @@ function piRefIndex_() {
       if (day && (!idx.newestBy[s.label] || day > idx.newestBy[s.label])) idx.newestBy[s.label] = day;
       var k = piRefKey_(r[s.ref - 1]);
       if (!k) return;
+      var rawDate = r[s.date - 1];
       var o = { k: k, a: piRefAlnum_(r[s.ref - 1]), raw: String(r[s.ref - 1]), amt: Number(String(r[s.amt - 1]).replace(/,/g, '')),
-        d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', name: String(r[s.name - 1] || ''), src: s.label };
+        d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', iso: day ? Utilities.formatDate(day, tz, 'yyyy-MM-dd') : '',
+        t: rawDate instanceof Date && (rawDate.getHours() || rawDate.getMinutes()) ? Utilities.formatDate(rawDate, tz, 'HH:mm') : '',
+        name: String(r[s.name - 1] || ''), src: s.label };
       var six = s.six ? piRefKey_(r[s.six - 1]) : '';
       if (!idx.full[k]) idx.full[k] = [];
       idx.full[k].push(o);
       if (o.a && !idx.alnum[o.a]) idx.alnum[o.a] = o;
       var tail = /^\d+$/.test(o.a) ? o.a.slice(-6).replace(/^0+/, '') : '';
+      o.six = six || tail;
       [six, tail].forEach(function (t) { if (t) { if (!idx.six[t]) idx.six[t] = []; if (idx.six[t].indexOf(o) < 0) idx.six[t].push(o); } });
       idx.all.push(o);
     });
@@ -2183,7 +2187,7 @@ function piRefVerifyOne_(idx, ref, amt, type, uploadDay) {
 var PI_REF_SEVERITY = { NA: 0, OK: 1, OK6: 2, WAIT: 3, TYPO: 4, AMT: 5, NF: 6 };
 function piRefVerifyAll_(onRow, onlyWho) {
   var idx = piRefIndex_();
-  var tz = Session.getScriptTimeZone(), out = {};
+  var tz = Session.getScriptTimeZone(), out = {}, upFull = {}, upSix = {}, upAl = {}, firstDay = '';
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
     if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
     if (onlyWho && String(m.Sender || '') !== onlyWho) return;
@@ -2191,8 +2195,11 @@ function piRefVerifyAll_(onRow, onlyWho) {
     if (!pays.length) pays = [{}];
     var tm = new Date(piIso_(m.Time)), day = isNaN(tm.getTime()) ? null : new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
     var worst = null;
+    if (day) { var dIso = Utilities.formatDate(day, tz, 'yyyy-MM-dd'); if (!firstDay || dIso < firstDay) firstDay = dIso; }
     pays.forEach(function (p) {
       var ref = String(p.ref || ''), amt = p.amount === undefined || p.amount === '' ? null : Number(p.amount);
+      var kk = piRefKey_(ref);
+      if (kk && !/^NOREF/i.test(ref)) { upFull[kk] = 1; upAl[piRefAlnum_(ref)] = 1; if (/^\d{6}$/.test(ref.trim())) upSix[kk] = 1; }
       var r = piRefVerifyOne_(idx, ref, amt, String(m.PaymentType || p.paymentType || ''), day);
       if (onRow) onRow(m, ref, amt, r);
       if (!worst || PI_REF_SEVERITY[r.s] > PI_REF_SEVERITY[worst.s]) worst = r;   // an upload with several payments shows its worst one
@@ -2201,12 +2208,19 @@ function piRefVerifyAll_(onRow, onlyWho) {
   });
   var nb = {};
   Object.keys(idx.newestBy).forEach(function (k) { nb[k] = Utilities.formatDate(idx.newestBy[k], tz, 'MM/dd'); });
-  return { map: out, newest: nb };
+  // GCash report lines (last 45 days, from the first upload day on) that no upload in the chat carries
+  var missing = [], from = new Date(Date.now() - 45 * 86400000), fromIso = Utilities.formatDate(from, tz, 'yyyy-MM-dd');
+  idx.all.forEach(function (o) {
+    if (o.src !== 'GCash' || !o.iso || o.iso < fromIso || o.iso < firstDay) return;
+    if (upFull[o.k] || upAl[o.a] || (o.six && upSix[o.six])) return;
+    missing.push({ day: o.iso, t: o.t, ref: o.raw, amt: o.amt, name: o.name });
+  });
+  return { map: out, newest: nb, missing: missing };
 }
 function piRefVerify_(p, sess) {
   // admin: every upload; staff: only their own uploads (same rule as the rest of the page)
   var r = piRefVerifyAll_(null, sess.userType === 'admin' ? '' : sess.name);
-  return { result: 'success', map: r.map, newest: r.newest };
+  return { result: 'success', map: r.map, newest: r.newest, missing: sess.userType === 'admin' ? r.missing : [] };
 }
 
 function inboxRefCheck() {
