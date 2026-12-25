@@ -2125,6 +2125,11 @@ function piDayInTz_(v, tzS) {
   }
   return piToDay_(v);
 }
+function piRealTime_(ymd, hm) {
+  if (hm === '00:00') return false;
+  if (ymd < '2026-10-25' && (hm === '15:00' || hm === '16:00')) return false;
+  return true;
+}
 function piRefIndex_() {
   var raw = SpreadsheetApp.openById(PI_POS_RAW_ID), tzS = raw.getSpreadsheetTimeZone();
   var src = [
@@ -2147,8 +2152,9 @@ function piRefIndex_() {
       var rawDate = r[s.date - 1];
       var o = { k: k, a: piRefAlnum_(r[s.ref - 1]), raw: String(r[s.ref - 1]), amt: Number(String(r[s.amt - 1]).replace(/,/g, '')),
         d: day ? Utilities.formatDate(day, tz, 'MM/dd/yyyy') : '', iso: day ? Utilities.formatDate(day, tz, 'yyyy-MM-dd') : '',
-        // the report import stores plain dates as 16:00 in the sheet (midnight in a US Pacific zone); that time is not a real transaction time
-        t: rawDate instanceof Date && ['00:00', '16:00'].indexOf(Utilities.formatDate(rawDate, tzS, 'HH:mm')) < 0 ? Utilities.formatDate(rawDate, tzS, 'HH:mm') : '',
+        // Rows before 2026-10-25 carry a fake time from the old import (midnight in a US Pacific zone: 15:00 in US summer time, 16:00 in winter time).
+        // From 2026-10-25 on the import keeps the PDF's real date and time, so only 00:00 (no time) is hidden there.
+        t: rawDate instanceof Date && piRealTime_(Utilities.formatDate(rawDate, tzS, 'yyyy-MM-dd'), Utilities.formatDate(rawDate, tzS, 'HH:mm')) ? Utilities.formatDate(rawDate, tzS, 'HH:mm') : '',
         name: String(r[s.name - 1] || ''), src: s.label };
       var six = s.six ? piRefKey_(r[s.six - 1]) : '';
       if (!idx.full[k]) idx.full[k] = [];
