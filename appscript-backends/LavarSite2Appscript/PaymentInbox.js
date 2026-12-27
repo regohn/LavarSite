@@ -58,7 +58,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
-    if (action === 'appReadPayment') return piJson_(piAppReadPayment_(p));
+    if (action === 'appReadPayment') return piJson_(piAppAliases_(piAppReadPayment_(p)));
+    if (action === 'appSavePayment') return piJson_(piAppAliases_(piAppReadPayment_(p, true)));
     if (action === 'appDeliveryFor') return piJson_(piAppDeliveryFor_(p));
 
     var sess = piSession_(p.token);
@@ -298,6 +299,9 @@ function piUpdateCells_(sh, headers, rowNum, patch) {
   }
 }
 
+var PI_TIMES = {};          // stage timings (ms) of the current shop app call, returned as timingsMs
+function piTime_(name, fn) { var t = Date.now(); try { return fn(); } finally { PI_TIMES[name] = (PI_TIMES[name] || 0) + (Date.now() - t); } }
+var PI_PRE_READ = null;     // set only inside appSavePayment: the shop app already read the screenshot, so Gemini is skipped
 var PI_APP_CALL = false;    // true only inside appReadPayment (the shop app call, key checked)
 var PI_LOCK_HELD = false;   // true while this execution already holds the script lock (every web request / trigger run is its own execution)
 
@@ -358,6 +362,7 @@ function piFoldLock_() {
     var age = d.at ? (Date.now() - new Date(d.at).getTime()) : 0;
     var stale = d.stale === true || (age > 30 * 60 * 1000);
     if (d && d.locked === true && !stale) { out.locked = true; out.reasons = (d.reasons || []).map(String).slice(0, 6); }
+    if (d && !stale && d.stock && d.stock.length) out.stock = d.stock.slice(0, 8).map(function (x) { return { name: String(x.name || ''), stock: Number(x.stock), low: Number(x.low) || 0 }; });      // shop app stock (plastics) shown on the pages
   } catch (e) { Logger.log('foldLock check failed (treated as unlocked): ' + e); }
   cache.put('pi_foldlock', JSON.stringify(out), 90);
   return out;
@@ -847,6 +852,7 @@ function piClearRunTriggers_() {
 function processInboxSafety() {
   try { piFixSameJoRejected_(true, false); } catch (e) { Logger.log('piFixSameJoRejected_ ' + e); }
   try { piBackfillConfirmer_(); } catch (e) { Logger.log('piBackfillConfirmer_ ' + e); }
+  try { piRefIndexCached_(false); } catch (e) { Logger.log('raw index warm ' + e); }      // keeps the shop app's raw data check fast
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
@@ -906,7 +912,9 @@ function piHandleFailure_(sh, m, message) {
 }
 
 /** Marks the upload row, adds the system reply, updates the chat row. */
+var PI_LAST_TEXT = '';      // the last chat reply written by piFinish_ (the shop app call returns its reasons)
 function piFinish_(sh, m, status, replyText, extraCells) {
+  PI_LAST_TEXT = String(replyText || '');
   var chatNow = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
   if (chatNow && String(chatNow.Status) === 'Deleted' && status !== 'Saved') {
     piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Deleted' });
@@ -1048,8 +1056,9 @@ function piProcessOne_(sh, m) {
   // 1) read the payment screenshot
   var reads = [];
   for (var i = 0; i < ids.length; i++) {
+    if (PI_PRE_READ) { var pre0 = JSON.parse(JSON.stringify(PI_PRE_READ)); pre0.fileId = ids[i]; reads.push(pre0); continue; }
     var blob = DriveApp.getFileById(ids[i]).getBlob();
-    var out = analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), chosenType === 'Other Online Banking');
+    var out = piTime_('gemini', function () { return analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), chosenType === 'Other Online Banking'); });
     var parsed = JSON.parse(out.getContent());
     if (parsed.error) throw new Error(parsed.error);
     parsed.fileId = ids[i];
@@ -1112,7 +1121,7 @@ function piProcessOne_(sh, m) {
   var flags = [], review = [], warn = [];
   var joInfo = [];
   for (var j = 0; j < jos.length; j++) {
-    var info = piLookupJo_(jos[j]);
+    var info = piTime_('jolookup', function () { return piLookupJo_(jos[j]); });
     if (!info) { review.push('JO ' + jos[j] + ' was not found in the Combined list yet.'); continue; }
     joInfo.push(info);
   }
@@ -1133,7 +1142,7 @@ function piProcessOne_(sh, m) {
 
   // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
   for (var di = 0; di < payments.length && !noRef; di++) {
-    var dup = piDupCheck_(payments[di].ref, jos);
+    var dup = piTime_('dupcheck', function () { return piDupCheck_(payments[di].ref, jos); });
     if (dup) {
       piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
         '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
@@ -1181,7 +1190,7 @@ function piProcessOne_(sh, m) {
   // Delivery tab: is this JO already a delivery record (the payment is added to it) or new (a new row is created)?
   var deliveryLines = [];
   jos.forEach(function (jo) {
-    var d = piDeliveryInfo_(jo);
+    var d = piTime_('deliveryinfo', function () { return piDeliveryInfo_(jo); });
     if (d.error) { deliveryLines.push('JO ' + jo + ': could not check the Delivery tab.'); return; }
     if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new ' + (m.ServiceType || 'Delivery') + ' row will be created.'); return; }
     var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
@@ -2173,6 +2182,44 @@ function piRefIndex_(tailRows) {
   });
   return idx;
 }
+/** The raw index for the shop app call, kept in the cache (the raw tabs are slow to open: 13 s). Rebuilt from cache in a few ms. */
+var PI_IDX_BUILT = false;     // true when the last piRefIndexCached_ call had to read the raw tabs
+function piRefIndexCached_(fresh) {
+  PI_IDX_BUILT = false;
+  var cache = CacheService.getScriptCache(), KEY = 'pi_ridx1_';
+  var all = null, newest = null, newestBy = {};
+  if (!fresh) {
+    var head = cache.get(KEY + 'n');
+    if (head) {
+      var n = parseInt(head, 10), keys = [];
+      for (var i = 0; i < n; i++) keys.push(KEY + i);
+      var got = cache.getAll(keys), txt = '';
+      for (var j = 0; j < n; j++) { if (!got[KEY + j]) { txt = ''; break; } txt += got[KEY + j]; }
+      if (txt) { try { var d = JSON.parse(txt); all = d.all; newest = d.newest ? new Date(d.newest) : null; Object.keys(d.nb || {}).forEach(function (k) { newestBy[k] = new Date(d.nb[k]); }); } catch (e) { all = null; } }
+    }
+  }
+  if (!all) {
+    var built = piRefIndex_(PI_APP_TAIL_ROWS);
+    PI_IDX_BUILT = true;
+    all = built.all; newest = built.newest; newestBy = built.newestBy;
+    var nbm = {}; Object.keys(newestBy).forEach(function (k) { nbm[k] = newestBy[k].getTime(); });
+    var txt2 = JSON.stringify({ all: all, newest: newest ? newest.getTime() : 0, nb: nbm });
+    var puts = {}, cnt = 0;
+    for (var p = 0; p < txt2.length; p += 90000) { puts[KEY + cnt] = txt2.slice(p, p + 90000); cnt++; }
+    puts[KEY + 'n'] = String(cnt);
+    try { cache.putAll(puts, 3600); } catch (e2) { Logger.log('raw index cache: ' + e2); }
+    return built;
+  }
+  var idx = { full: {}, alnum: {}, six: {}, all: all, newest: newest, newestBy: newestBy };
+  all.forEach(function (o) {
+    if (!idx.full[o.k]) idx.full[o.k] = [];
+    idx.full[o.k].push(o);
+    if (o.a && !idx.alnum[o.a]) idx.alnum[o.a] = o;
+    var tail = /^\d+$/.test(o.a) ? o.a.slice(-6).replace(/^0+/, '') : '';
+    [o.six, tail].forEach(function (t) { if (t) { if (!idx.six[t]) idx.six[t] = []; if (idx.six[t].indexOf(o) < 0) idx.six[t].push(o); } });
+  });
+  return idx;
+}
 function piPickByAmt_(list, amt) {
   if (!list || !list.length) return null;
   if (amt !== null) for (var i = 0; i < list.length; i++) if (Math.abs(list[i].amt - amt) <= 20) return list[i];
@@ -2319,6 +2366,17 @@ function piMsgRowAt_(sh, row, msgId) {
   return String(o.MsgID) === String(msgId) ? o : null;
 }
 
+/** Same answer under the other field names the shop app reads, and a reason on every answer. */
+function piAppAliases_(o) {
+  o.reason = String(o.reason || o.error || o.message || '') || (o.ok ? 'Saved.' : 'Not saved.');
+  o.chatText = o.message || '';
+  o.message = o.reason; o.note = o.reason;
+  if (!o.ok && !o.error) o.error = o.reason;
+  o.reference = o.refNo = o.ref || ''; o.txnDate = o.date || ''; o.type = o.readType || '';
+  o.name = o.sender = o.recipient = o.name || '';
+  return o;
+}
+
 function piAppKeyOk_(p) {
   var k = PropertiesService.getScriptProperties().getProperty('APP_PAYMENT_KEY');
   var g = String(p.key || '');
@@ -2328,32 +2386,49 @@ function piAppKeyOk_(p) {
   return d === 0;
 }
 
-function piAppReadPayment_(p) {
+function piAppReadPayment_(p, preRead) {
   if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
   var jo = piParseJos_(p.jo)[0];
   var type = String(p.type || '');
   if (!jo) return { ok: false, error: 'Missing JO.' };
   if (type !== 'G-Cash' && type !== 'Other Online Banking') return { ok: false, error: 'type must be G-Cash or Other Online Banking.' };
   if (!p.f0) return { ok: false, error: 'Missing screenshot.' };
+  var pre = null;
+  if (preRead) {                 // appSavePayment: the app's own read of the screenshot
+    var rd = {};
+    try { rd = typeof p.read === 'string' ? JSON.parse(p.read) : (p.read || {}); } catch (er) { rd = {}; }      // read = {ref,date,amount,readType,bank,account} (a JSON string in the form field), or the same fields flat
+    var pick = function (k) { return rd[k] !== undefined && rd[k] !== null && rd[k] !== '' ? rd[k] : p[k]; };
+    var preRef = String(pick('ref') || '').replace(/\s+/g, ''), preAmt = parseFloat(pick('amount'));
+    if (!(preAmt > 0)) return { ok: false, error: 'Missing amount.' };
+    pre = { amount: preAmt, fullRefNo: preRef, shortRefNo: type === 'G-Cash' ? preRef.replace(/\D/g, '').slice(-6) : preRef,
+      paymentType: String(pick('readType') || type), transactionDate: String(pick('date') || '').replace('T', ' ').slice(0, 19) };
+    p.bank = pick('bank') || ''; p.account = pick('account') || '';
+  }
   var staff = String(p.staff || '').trim() || 'Shop app';
   var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '') || piNewId_('A');
   var sess = { name: staff, userType: 'staff' };
   var T0 = Date.now(), tm = {};
+  PI_TIMES = {};
   var up;
-  PI_APP_CALL = true;
+  PI_APP_CALL = true; PI_PRE_READ = pre;
   try {
     up = piUpload_({ uploadId: uploadId, jos: jo, serviceType: 'Delivery', paymentType: type === 'Other Online Banking' ? 'Other Online Payment' : 'G-Cash',
       nfiles: '1', f0: p.f0, m0: p.m0 || 'image/jpeg', note: 'Paid in the shop app' }, sess);
   } finally { PI_APP_CALL = false; }
   tm.upload = Date.now() - T0; var T1 = Date.now();
-  if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') return { ok: false, error: (up && (up.error || up.message)) || 'Upload failed.' };
+  if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') {
+    var em = (up && (up.error || up.message)) || 'Upload failed.';
+    return { ok: false, error: em, reason: em, verdict: 'ERR', status: 'NotSaved', uploadId: uploadId, date: '', ref: '', amount: 0, account: '', bank: '', readType: '', timingsMs: { total: Date.now() - T0 } };
+  }
 
   var msh = piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var rows = { sheet: msh };
   var m = piMsgRowAt_(msh, msh.getLastRow(), uploadId);          // the new row is the last one: read just that row
   if (!m) { var all = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); m = all.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0]; }
-  if (!m) return { ok: false, error: 'Upload not found.' };
-  if (String(m.Status) === 'Queued') { piProcessOne_(msh, m); }      // read now, not on the 60 s queue
+  if (!m) return { ok: false, error: 'Upload not found.', reason: 'Upload not found.', verdict: 'ERR', status: 'NotSaved', uploadId: uploadId, date: '', ref: '', amount: 0, account: '', bank: '', readType: '' };
+  PI_LAST_TEXT = '';
+  try { if (String(m.Status) === 'Queued') { piProcessOne_(msh, m); } }      // read now, not on the 60 s queue
+  finally { PI_PRE_READ = null; }
   tm.read = Date.now() - T1; var T2 = Date.now();
   m = piMsgRowAt_(msh, m._row, uploadId) || m;
   var status = String(m.Status);
@@ -2362,16 +2437,26 @@ function piAppReadPayment_(p) {
   var pay = pays[0] || {};
   var r0 = reads[0] || {};
   var out = { ok: false, uploadId: uploadId, status: status, date: pay.transactionDate || r0.transactionDate || '', ref: pay.ref || '', amount: pay.amount || parseFloat(r0.amount) || 0,
-    account: '', bank: '', readType: pay.readType || r0.paymentType || '', verdict: '', reason: '' };
+    account: String(p.account || ''), bank: String(p.bank || ''), readType: pay.readType || r0.paymentType || '', verdict: '', reason: '', reviewReasons: [], message: '', customer: String(m.Customer || ''), joAmount: 0 };
+  try { var jb = piLookupJo_(jo); if (jb) { out.joAmount = jb.amount || 0; if (!out.customer) out.customer = jb.customer || ''; } } catch (ej) { /* optional */ }
+  out.message = status === 'ReadyToConfirm' ? '' : String(PI_LAST_TEXT || m.LastError || '');
+  var rm = /Needs review first:\n([\s\S]*)$/.exec(out.message);
+  if (rm) out.reviewReasons = rm[1].split('\n').map(function (x) { return x.replace(/^- /, '').trim(); }).filter(String);
   if (!pays.length || /^NOREF/i.test(String(pay.ref))) {
-    out.verdict = 'NF'; out.reason = status === 'Failed' || status === 'Rejected' ? String(m.LastError || 'Could not read the screenshot.') : 'No reference number could be read.';
+    out.verdict = 'NF'; out.reason = (out.message && out.message.replace(/\s+/g, ' ').trim()) || (status === 'Failed' || status === 'Rejected' ? String(m.LastError || 'Could not read the screenshot.') : 'No reference number could be read.');
+    out.timingsMs = { total: Date.now() - T0 };
     return out;
   }
   var v;
   try {
-    var tm = new Date(piIso_(m.Time));
-    var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
-    v = piRefVerifyOne_(piRefIndex_(PI_APP_TAIL_ROWS), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    var upT = new Date(piIso_(m.Time));
+    var day = new Date(upT.getFullYear(), upT.getMonth(), upT.getDate());
+    var cachedIdx = piTime_('rawindex', function () { return piRefIndexCached_(false); });
+    var wasBuilt = PI_IDX_BUILT;
+    v = piRefVerifyOne_(cachedIdx, pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    if (v.s !== 'OK' && v.s !== 'OK6' && !wasBuilt) {       // a miss may only mean the cache is older than the raw tabs: look again with fresh rows before saying so
+      v = piRefVerifyOne_(piTime_('rawindex_fresh', function () { return piRefIndexCached_(true); }), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    }
   } catch (e3) { v = { s: 'WAIT', f: 'Raw data check failed: ' + e3 }; }
   tm.verify = Date.now() - T2; var T3 = Date.now();
   out.verdict = v.s;
@@ -2384,16 +2469,22 @@ function piAppReadPayment_(p) {
     out.ok = c.result === 'success';
     if (!out.ok) { out.reason = c.error || 'Could not save.'; }
   } else if (accepted) {
-    out.reason = 'Read, but the Delivery Chat needs a review first (' + status + ').';
+    out.reason = (out.reviewReasons.length ? out.reviewReasons.join(' ') : (out.message || 'Needs a review first (' + status + ').')) + ' (the raw check itself: ' + out.reason + ')';
   } else if (status === 'ReadyToConfirm') {
     var lock = LockService.getScriptLock(); lock.waitLock(30000); PI_LOCK_HELD = true;
     try { piFinish_(msh, m, 'NeedsReview', 'Shop app payment: raw data check says ' + v.s + '. Sent for review.', { ReviewNote: out.reason }); }
     finally { PI_LOCK_HELD = false; lock.releaseLock(); }
   }
+  if (!accepted) {
+    out.reason = out.reason + (out.reviewReasons.length ? ' ' + out.reviewReasons.join(' ') : '');
+    out.reviewReasons.unshift('Raw check: ' + v.s);
+  }
+  if (!out.reason) out.reason = out.ok ? 'Saved.' : 'Needs a review (' + status + ').';
   tm.save = Date.now() - T3; tm.total = Date.now() - T0;
   out.status = accepted && out.ok ? 'Saved' : (accepted ? status : 'NeedsReview');
+  for (var tk in PI_TIMES) tm[tk] = PI_TIMES[tk];
   out.timingsMs = tm;
-  Logger.log('appReadPayment timings ' + JSON.stringify(tm));
+  console.log('appReadPayment timings ' + JSON.stringify(tm));
   return out;
 }
 
@@ -2421,10 +2512,40 @@ function piAppDeliveryFor_(p) {
     var idx = null;
     rows.forEach(function (r) {
       if (!r.hasRef) return;
-      if (!idx) idx = piRefIndex_();
+      if (!idx) idx = piRefIndexCached_(false);      // newest rows only, from the cache (the full tabs take 37 s); older refs show NF here
       var v = piRefVerifyOne_(idx, r.ref, Number(r.amount) || null, r.paymentType, null);
       r.verdict = v.s; r.validated = v.s === 'OK' || v.s === 'OK6';
     });
   } catch (e) { Logger.log('appDeliveryFor verify: ' + e); }
   return { ok: true, jo: jo, rows: rows };
+}
+
+
+/** Editor only: times each stage of an app payment read (no data is changed except the JO lookup cache). Run it and read the log. */
+function inboxTimeStages() {
+  var out = [];
+  var t = function (name, fn) { var a = Date.now(); var r; try { r = fn(); } catch (e) { r = 'ERR ' + e; } out.push(name + ': ' + (Date.now() - a) + ' ms'); return r; };
+  CacheService.getScriptCache().remove('pi_jb2_50328');
+  t('JO lookup (uncached, 50328)', function () { return piJoBasic_('50328'); });
+  t('JO lookup (cached)', function () { return piJoBasic_('50328'); });
+  t('Delivery info', function () { return piDeliveryInfo_('50328'); });
+  t('Dup check (lookup web app)', function () { return piDupCheck_('8048753584804', ['50328']); });
+  t('Raw index (tail 2500)', function () { return piRefIndex_(2500); });
+  t('Raw index (full)', function () { return piRefIndex_(); });
+  t('Read all messages', function () { return piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.length; });
+  t('Read all chats', function () { return piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.length; });
+  t('Get project triggers', function () { return ScriptApp.getProjectTriggers().length; });
+  t('Upload folder', function () { return piGetUploadFolder_().getId(); });
+  var png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  t('Gemini on a blank image', function () { return analyzeGcashScreenshot(png, 'image/png', true).getContent().slice(0, 80); });
+  Logger.log(out.join('\n'));
+}
+
+
+/** Editor only: the last 8 PaymentInbox rows (time, who, JO, status, error, first line of the text), to see what the shop app calls did. */
+function inboxPeek() {
+  var all = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.slice(-8);
+  Logger.log(all.map(function (m) {
+    return [piIso_(m.Time), m.Sender, m.Kind, m.JOs, m.Status, m.PaymentType, String(m.LastError || '').slice(0, 120), String(m.Text || '').replace(/\n/g, ' / ').slice(0, 200), String(m.AIRead || '').slice(0, 220)].join(' | ');
+  }).join('\n'));
 }
