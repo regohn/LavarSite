@@ -58,7 +58,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
-    if (action === 'appReadPayment') return piJson_(piAppReadPayment_(p));
+    if (action === 'appReadPayment') return piJson_(piAppAliases_(piAppReadPayment_(p)));
     if (action === 'appDeliveryFor') return piJson_(piAppDeliveryFor_(p));
 
     var sess = piSession_(p.token);
@@ -2360,6 +2360,17 @@ function piMsgRowAt_(sh, row, msgId) {
   var o = { _row: row };
   PI_MSG_HEADERS.forEach(function (h, i) { o[h] = v[i]; });
   return String(o.MsgID) === String(msgId) ? o : null;
+}
+
+/** Same answer under the other field names the shop app reads, and a reason on every answer. */
+function piAppAliases_(o) {
+  o.reason = String(o.reason || o.error || o.message || '') || (o.ok ? 'Saved.' : 'Not saved.');
+  o.chatText = o.message || '';
+  o.message = o.reason; o.note = o.reason;
+  if (!o.ok && !o.error) o.error = o.reason;
+  o.reference = o.refNo = o.ref || ''; o.txnDate = o.date || ''; o.type = o.readType || '';
+  o.name = o.sender = o.recipient = o.name || '';
+  return o;
 }
 
 function piAppKeyOk_(p) {
