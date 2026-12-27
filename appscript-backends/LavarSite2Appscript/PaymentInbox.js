@@ -58,6 +58,8 @@ function paymentInboxPost_(e) {
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
+    if (action === 'appReadPayment') return piJson_(piAppReadPayment_(p));
+    if (action === 'appDeliveryFor') return piJson_(piAppDeliveryFor_(p));
 
     var sess = piSession_(p.token);
     if (!sess) return piJson_({ result: 'auth', error: 'Session expired. Please log in again.' });
@@ -296,6 +298,7 @@ function piUpdateCells_(sh, headers, rowNum, patch) {
   }
 }
 
+var PI_APP_CALL = false;    // true only inside appReadPayment (the shop app call, key checked)
 var PI_LOCK_HELD = false;   // true while this execution already holds the script lock (every web request / trigger run is its own execution)
 
 /** Adds a row at the bottom of PaymentInbox. Takes the script lock for just that moment unless this execution already holds it. */
@@ -375,7 +378,7 @@ function piUpload_(p, sess) {
       }
     }
 
-    var fl = piFoldLock_();
+    var fl = PI_APP_CALL ? { locked: false } : piFoldLock_();      // the shop app has its own fold lock
     if (fl.locked) return { result: 'error', locked: true, reasons: fl.reasons, error: 'TOO MANY UNLOGGED JOs. New uploads are locked until the unfolded JOs are logged.' + (fl.reasons.length ? ' ' + fl.reasons.join(' ') : '') };
 
     var jos = piParseJos_(p.jos);
@@ -2288,4 +2291,119 @@ function inboxRefCheck() {
   sh.setFrozenRows(1);
   Logger.log('InboxRefCheck written: ' + (out.length - 1) + ' rows ' + JSON.stringify(tally));
   return tally;
+}
+
+
+// ------------------------------------------------------------------
+//  Shop app (key, no staff session): appReadPayment + appDeliveryFor
+//  Key = Script Property APP_PAYMENT_KEY. Make it once by running setupAppPaymentKey() in the editor (it is logged).
+// ------------------------------------------------------------------
+function setupAppPaymentKey() {
+  var props = PropertiesService.getScriptProperties();
+  var k = props.getProperty('APP_PAYMENT_KEY');
+  if (!k) { k = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''); props.setProperty('APP_PAYMENT_KEY', k); }
+  Logger.log('APP_PAYMENT_KEY = ' + k);
+  return k;
+}
+
+function piAppKeyOk_(p) {
+  var k = PropertiesService.getScriptProperties().getProperty('APP_PAYMENT_KEY');
+  var g = String(p.key || '');
+  if (!k || g.length !== k.length) return false;
+  var d = 0;
+  for (var i = 0; i < k.length; i++) d |= k.charCodeAt(i) ^ g.charCodeAt(i);
+  return d === 0;
+}
+
+function piAppReadPayment_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var jo = piParseJos_(p.jo)[0];
+  var type = String(p.type || '');
+  if (!jo) return { ok: false, error: 'Missing JO.' };
+  if (type !== 'G-Cash' && type !== 'Other Online Banking') return { ok: false, error: 'type must be G-Cash or Other Online Banking.' };
+  if (!p.f0) return { ok: false, error: 'Missing screenshot.' };
+  var staff = String(p.staff || '').trim() || 'Shop app';
+  var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '') || piNewId_('A');
+  var sess = { name: staff, userType: 'staff' };
+  var up;
+  PI_APP_CALL = true;
+  try {
+    up = piUpload_({ uploadId: uploadId, jos: jo, serviceType: 'Delivery', paymentType: type === 'Other Online Banking' ? 'Other Online Payment' : 'G-Cash',
+      nfiles: '1', f0: p.f0, m0: p.m0 || 'image/jpeg', note: 'Paid in the shop app' }, sess);
+  } finally { PI_APP_CALL = false; }
+  if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') return { ok: false, error: (up && (up.error || up.message)) || 'Upload failed.' };
+
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var m = rows.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0];
+  if (!m) return { ok: false, error: 'Upload not found.' };
+  if (String(m.Status) === 'Queued') { piProcessOne_(rows.sheet, m); }      // read now, not on the 60 s queue
+  rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  m = rows.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0];
+  var status = String(m.Status);
+  var pays = []; try { pays = m.Payments ? JSON.parse(m.Payments) : []; } catch (e) { pays = []; }
+  var reads = []; try { reads = m.AIRead ? JSON.parse(m.AIRead) : []; } catch (e2) { reads = []; }
+  var pay = pays[0] || {};
+  var r0 = reads[0] || {};
+  var out = { ok: false, uploadId: uploadId, status: status, date: pay.transactionDate || r0.transactionDate || '', ref: pay.ref || '', amount: pay.amount || parseFloat(r0.amount) || 0,
+    account: '', bank: '', readType: pay.readType || r0.paymentType || '', verdict: '', reason: '' };
+  if (!pays.length || /^NOREF/i.test(String(pay.ref))) {
+    out.verdict = 'NF'; out.reason = status === 'Failed' || status === 'Rejected' ? String(m.LastError || 'Could not read the screenshot.') : 'No reference number could be read.';
+    return out;
+  }
+  var v;
+  try {
+    var tm = new Date(piIso_(m.Time));
+    var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
+    v = piRefVerifyOne_(piRefIndex_(), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+  } catch (e3) { v = { s: 'WAIT', f: 'Raw data check failed: ' + e3 }; }
+  out.verdict = v.s;
+  out.reason = ({ OK: 'Matches the raw ' + (v.src || 'GCash') + ' report.', OK6: 'Matches the raw report by its last 6 digits.', WAIT: 'The raw report does not cover this date yet.',
+    AMT: 'Ref found in the raw report but the amount differs (raw ' + v.a + ', receipt ' + out.amount + ').', TYPO: 'Ref looks like a typo of raw ref ' + (v.f || '') + '.',
+    NF: 'Ref not found in the raw GCash / bank reports.' })[v.s] || '';
+  var accepted = v.s === 'OK' || v.s === 'OK6' || v.s === 'WAIT';
+  if (accepted && status === 'ReadyToConfirm') {
+    var c = piConfirm_({ uploadId: uploadId, decision: 'confirm' }, sess);
+    out.ok = c.result === 'success';
+    if (!out.ok) { out.reason = c.error || 'Could not save.'; }
+  } else if (accepted) {
+    out.reason = 'Read, but the Delivery Chat needs a review first (' + status + ').';
+  } else if (status === 'ReadyToConfirm') {
+    var lock = LockService.getScriptLock(); lock.waitLock(30000); PI_LOCK_HELD = true;
+    try { piFinish_(rows.sheet, m, 'NeedsReview', 'Shop app payment: raw data check says ' + v.s + '. Sent for review.', { ReviewNote: out.reason }); }
+    finally { PI_LOCK_HELD = false; lock.releaseLock(); }
+  }
+  out.status = String(piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0].Status);
+  return out;
+}
+
+function piAppDeliveryFor_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var jo = String(piParseJos_(p.jo)[0] || '');
+  if (!jo) return { ok: false, error: 'Missing JO.' };
+  var d = piDeliverySheet_();
+  var sh = d.sheet, norm = d.norm, jorIdx = norm.indexOf('jor'); if (jorIdx < 0) jorIdx = 0;
+  var last = sh.getLastRow();
+  var rows = [];
+  if (last >= 2) {
+    var all = sh.getRange(2, 1, last - 1, d.headers.length).getValues();
+    var at = function (row, name) { var k = norm.indexOf(name); return k > -1 && row[k] !== undefined ? String(row[k]).trim() : ''; };
+    all.forEach(function (r) {
+      if (String(r[jorIdx]).trim() !== jo) return;
+      var ref = at(r, 'gcashinfo');
+      var pics = ['media', 'media2', 'media3'].map(function (n) { return at(r, n); }).filter(String);
+      rows.push({ ref: ref, paymentType: at(r, 'paymenttype'), amount: at(r, 'gcashtransamount'), date: at(r, 'transactiondate'), hasPicture: pics.length > 0, hasRef: !!ref && !/^NOREF/i.test(ref),
+        validated: false, servicetype: at(r, 'servicetype'), staff: at(r, 'deliverystaff') });
+    });
+  }
+  // "validated" = the ref matches the raw GCash / bank data
+  try {
+    var idx = null;
+    rows.forEach(function (r) {
+      if (!r.hasRef) return;
+      if (!idx) idx = piRefIndex_();
+      var v = piRefVerifyOne_(idx, r.ref, Number(r.amount) || null, r.paymentType, null);
+      r.verdict = v.s; r.validated = v.s === 'OK' || v.s === 'OK6';
+    });
+  } catch (e) { Logger.log('appDeliveryFor verify: ' + e); }
+  return { ok: true, jo: jo, rows: rows };
 }
