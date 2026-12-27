@@ -2175,6 +2175,44 @@ function piRefIndex_(tailRows) {
   });
   return idx;
 }
+/** The raw index for the shop app call, kept in the cache (the raw tabs are slow to open: 13 s). Rebuilt from cache in a few ms. */
+var PI_IDX_BUILT = false;     // true when the last piRefIndexCached_ call had to read the raw tabs
+function piRefIndexCached_(fresh) {
+  PI_IDX_BUILT = false;
+  var cache = CacheService.getScriptCache(), KEY = 'pi_ridx1_';
+  var all = null, newest = null, newestBy = {};
+  if (!fresh) {
+    var head = cache.get(KEY + 'n');
+    if (head) {
+      var n = parseInt(head, 10), keys = [];
+      for (var i = 0; i < n; i++) keys.push(KEY + i);
+      var got = cache.getAll(keys), txt = '';
+      for (var j = 0; j < n; j++) { if (!got[KEY + j]) { txt = ''; break; } txt += got[KEY + j]; }
+      if (txt) { try { var d = JSON.parse(txt); all = d.all; newest = d.newest ? new Date(d.newest) : null; Object.keys(d.nb || {}).forEach(function (k) { newestBy[k] = new Date(d.nb[k]); }); } catch (e) { all = null; } }
+    }
+  }
+  if (!all) {
+    var built = piRefIndex_(PI_APP_TAIL_ROWS);
+    PI_IDX_BUILT = true;
+    all = built.all; newest = built.newest; newestBy = built.newestBy;
+    var nbm = {}; Object.keys(newestBy).forEach(function (k) { nbm[k] = newestBy[k].getTime(); });
+    var txt2 = JSON.stringify({ all: all, newest: newest ? newest.getTime() : 0, nb: nbm });
+    var puts = {}, cnt = 0;
+    for (var p = 0; p < txt2.length; p += 90000) { puts[KEY + cnt] = txt2.slice(p, p + 90000); cnt++; }
+    puts[KEY + 'n'] = String(cnt);
+    try { cache.putAll(puts, 3600); } catch (e2) { Logger.log('raw index cache: ' + e2); }
+    return built;
+  }
+  var idx = { full: {}, alnum: {}, six: {}, all: all, newest: newest, newestBy: newestBy };
+  all.forEach(function (o) {
+    if (!idx.full[o.k]) idx.full[o.k] = [];
+    idx.full[o.k].push(o);
+    if (o.a && !idx.alnum[o.a]) idx.alnum[o.a] = o;
+    var tail = /^\d+$/.test(o.a) ? o.a.slice(-6).replace(/^0+/, '') : '';
+    [o.six, tail].forEach(function (t) { if (t) { if (!idx.six[t]) idx.six[t] = []; if (idx.six[t].indexOf(o) < 0) idx.six[t].push(o); } });
+  });
+  return idx;
+}
 function piPickByAmt_(list, amt) {
   if (!list || !list.length) return null;
   if (amt !== null) for (var i = 0; i < list.length; i++) if (Math.abs(list[i].amt - amt) <= 20) return list[i];
@@ -2374,7 +2412,12 @@ function piAppReadPayment_(p) {
   try {
     var tm = new Date(piIso_(m.Time));
     var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
-    v = piRefVerifyOne_(piTime_('rawindex', function () { return piRefIndex_(PI_APP_TAIL_ROWS); }), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    var cachedIdx = piTime_('rawindex', function () { return piRefIndexCached_(false); });
+    var wasBuilt = PI_IDX_BUILT;
+    v = piRefVerifyOne_(cachedIdx, pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    if (v.s !== 'OK' && v.s !== 'OK6' && !wasBuilt) {       // a miss may only mean the cache is older than the raw tabs: look again with fresh rows before saying so
+      v = piRefVerifyOne_(piTime_('rawindex_fresh', function () { return piRefIndexCached_(true); }), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    }
   } catch (e3) { v = { s: 'WAIT', f: 'Raw data check failed: ' + e3 }; }
   tm.verify = Date.now() - T2; var T3 = Date.now();
   out.verdict = v.s;
@@ -2431,4 +2474,25 @@ function piAppDeliveryFor_(p) {
     });
   } catch (e) { Logger.log('appDeliveryFor verify: ' + e); }
   return { ok: true, jo: jo, rows: rows };
+}
+
+
+/** Editor only: times each stage of an app payment read (no data is changed except the JO lookup cache). Run it and read the log. */
+function inboxTimeStages() {
+  var out = [];
+  var t = function (name, fn) { var a = Date.now(); var r; try { r = fn(); } catch (e) { r = 'ERR ' + e; } out.push(name + ': ' + (Date.now() - a) + ' ms'); return r; };
+  CacheService.getScriptCache().remove('pi_jb2_50328');
+  t('JO lookup (uncached, 50328)', function () { return piJoBasic_('50328'); });
+  t('JO lookup (cached)', function () { return piJoBasic_('50328'); });
+  t('Delivery info', function () { return piDeliveryInfo_('50328'); });
+  t('Dup check (lookup web app)', function () { return piDupCheck_('8048753584804', ['50328']); });
+  t('Raw index (tail 2500)', function () { return piRefIndex_(2500); });
+  t('Raw index (full)', function () { return piRefIndex_(); });
+  t('Read all messages', function () { return piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.length; });
+  t('Read all chats', function () { return piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.length; });
+  t('Get project triggers', function () { return ScriptApp.getProjectTriggers().length; });
+  t('Upload folder', function () { return piGetUploadFolder_().getId(); });
+  var png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  t('Gemini on a blank image', function () { return analyzeGcashScreenshot(png, 'image/png', true).getContent().slice(0, 80); });
+  Logger.log(out.join('\n'));
 }
