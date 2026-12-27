@@ -909,7 +909,9 @@ function piHandleFailure_(sh, m, message) {
 }
 
 /** Marks the upload row, adds the system reply, updates the chat row. */
+var PI_LAST_TEXT = '';      // the last chat reply written by piFinish_ (the shop app call returns its reasons)
 function piFinish_(sh, m, status, replyText, extraCells) {
+  PI_LAST_TEXT = String(replyText || '');
   var chatNow = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) { return String(c.ChatID) === String(m.ChatID); })[0];
   if (chatNow && String(chatNow.Status) === 'Deleted' && status !== 'Saved') {
     piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Deleted' });
@@ -2388,13 +2390,17 @@ function piAppReadPayment_(p) {
       nfiles: '1', f0: p.f0, m0: p.m0 || 'image/jpeg', note: 'Paid in the shop app' }, sess);
   } finally { PI_APP_CALL = false; }
   tm.upload = Date.now() - T0; var T1 = Date.now();
-  if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') return { ok: false, error: (up && (up.error || up.message)) || 'Upload failed.' };
+  if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') {
+    var em = (up && (up.error || up.message)) || 'Upload failed.';
+    return { ok: false, error: em, reason: em, verdict: 'ERR', status: 'NotSaved', uploadId: uploadId, date: '', ref: '', amount: 0, account: '', bank: '', readType: '', timingsMs: { total: Date.now() - T0 } };
+  }
 
   var msh = piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var rows = { sheet: msh };
   var m = piMsgRowAt_(msh, msh.getLastRow(), uploadId);          // the new row is the last one: read just that row
   if (!m) { var all = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); m = all.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0]; }
-  if (!m) return { ok: false, error: 'Upload not found.' };
+  if (!m) return { ok: false, error: 'Upload not found.', reason: 'Upload not found.', verdict: 'ERR', status: 'NotSaved', uploadId: uploadId, date: '', ref: '', amount: 0, account: '', bank: '', readType: '' };
+  PI_LAST_TEXT = '';
   if (String(m.Status) === 'Queued') { piProcessOne_(msh, m); }      // read now, not on the 60 s queue
   tm.read = Date.now() - T1; var T2 = Date.now();
   m = piMsgRowAt_(msh, m._row, uploadId) || m;
@@ -2404,15 +2410,20 @@ function piAppReadPayment_(p) {
   var pay = pays[0] || {};
   var r0 = reads[0] || {};
   var out = { ok: false, uploadId: uploadId, status: status, date: pay.transactionDate || r0.transactionDate || '', ref: pay.ref || '', amount: pay.amount || parseFloat(r0.amount) || 0,
-    account: '', bank: '', readType: pay.readType || r0.paymentType || '', verdict: '', reason: '' };
+    account: '', bank: '', readType: pay.readType || r0.paymentType || '', verdict: '', reason: '', reviewReasons: [], message: '', customer: String(m.Customer || ''), joAmount: 0 };
+  try { var jb = piLookupJo_(jo); if (jb) { out.joAmount = jb.amount || 0; if (!out.customer) out.customer = jb.customer || ''; } } catch (ej) { /* optional */ }
+  out.message = status === 'ReadyToConfirm' ? '' : String(PI_LAST_TEXT || m.LastError || '');
+  var rm = /Needs review first:\n([\s\S]*)$/.exec(out.message);
+  if (rm) out.reviewReasons = rm[1].split('\n').map(function (x) { return x.replace(/^- /, '').trim(); }).filter(String);
   if (!pays.length || /^NOREF/i.test(String(pay.ref))) {
-    out.verdict = 'NF'; out.reason = status === 'Failed' || status === 'Rejected' ? String(m.LastError || 'Could not read the screenshot.') : 'No reference number could be read.';
+    out.verdict = 'NF'; out.reason = (out.message && out.message.replace(/\s+/g, ' ').trim()) || (status === 'Failed' || status === 'Rejected' ? String(m.LastError || 'Could not read the screenshot.') : 'No reference number could be read.');
+    out.timingsMs = { total: Date.now() - T0 };
     return out;
   }
   var v;
   try {
-    var tm = new Date(piIso_(m.Time));
-    var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
+    var upT = new Date(piIso_(m.Time));
+    var day = new Date(upT.getFullYear(), upT.getMonth(), upT.getDate());
     var cachedIdx = piTime_('rawindex', function () { return piRefIndexCached_(false); });
     var wasBuilt = PI_IDX_BUILT;
     v = piRefVerifyOne_(cachedIdx, pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
@@ -2431,12 +2442,17 @@ function piAppReadPayment_(p) {
     out.ok = c.result === 'success';
     if (!out.ok) { out.reason = c.error || 'Could not save.'; }
   } else if (accepted) {
-    out.reason = 'Read, but the Delivery Chat needs a review first (' + status + ').';
+    out.reason = (out.reviewReasons.length ? out.reviewReasons.join(' ') : (out.message || 'Needs a review first (' + status + ').')) + ' (the raw check itself: ' + out.reason + ')';
   } else if (status === 'ReadyToConfirm') {
     var lock = LockService.getScriptLock(); lock.waitLock(30000); PI_LOCK_HELD = true;
     try { piFinish_(msh, m, 'NeedsReview', 'Shop app payment: raw data check says ' + v.s + '. Sent for review.', { ReviewNote: out.reason }); }
     finally { PI_LOCK_HELD = false; lock.releaseLock(); }
   }
+  if (!accepted) {
+    out.reason = out.reason + (out.reviewReasons.length ? ' ' + out.reviewReasons.join(' ') : '');
+    out.reviewReasons.unshift('Raw check: ' + v.s);
+  }
+  if (!out.reason) out.reason = out.ok ? 'Saved.' : 'Needs a review (' + status + ').';
   tm.save = Date.now() - T3; tm.total = Date.now() - T0;
   out.status = accepted && out.ok ? 'Saved' : (accepted ? status : 'NeedsReview');
   for (var tk in PI_TIMES) tm[tk] = PI_TIMES[tk];
