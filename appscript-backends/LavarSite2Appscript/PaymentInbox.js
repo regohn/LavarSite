@@ -849,6 +849,7 @@ function piClearRunTriggers_() {
 function processInboxSafety() {
   try { piFixSameJoRejected_(true, false); } catch (e) { Logger.log('piFixSameJoRejected_ ' + e); }
   try { piBackfillConfirmer_(); } catch (e) { Logger.log('piBackfillConfirmer_ ' + e); }
+  try { piRefIndexCached_(false); } catch (e) { Logger.log('raw index warm ' + e); }      // keeps the shop app's raw data check fast
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
