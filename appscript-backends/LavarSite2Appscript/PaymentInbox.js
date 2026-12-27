@@ -371,7 +371,7 @@ function piUpload_(p, sess) {
     var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '');
     if (!uploadId) return { result: 'error', error: 'Missing upload id.' };
 
-    var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var msgs = PI_APP_CALL ? { rows: [] } : piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);     // the shop app call always makes a new id: no need to read every message
     for (var i = 0; i < msgs.rows.length; i++) {
       if (String(msgs.rows[i].MsgID) === uploadId) {     // retry of an upload we already have
         return { result: 'success', uploadId: uploadId, chatId: msgs.rows[i].ChatID, duplicate: true };
@@ -392,7 +392,7 @@ function piUpload_(p, sess) {
     if (piNeedsScreenshot_(payType) && !nfiles) return { result: 'error', error: 'Add the payment screenshot first.' };
     if (nfiles > PI_MAX_PICTURES) return { result: 'error', error: 'You can add up to ' + PI_MAX_PICTURES + ' pictures. The 1st one must be the payment screenshot.' };
 
-    var missing = piMissingJos_(jos);
+    var missing = PI_APP_CALL ? [] : piMissingJos_(jos);       // the read below reports an unknown JO anyway
     if (missing.length) return { result: 'notfound', error: 'JO# Not Found (' + missing.join(', ') + ')' };
 
     var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS);
@@ -1688,7 +1688,7 @@ function piSave_(sh, m, who, viaReview) {
   if (!payments.length) return { ok: false, text: 'Nothing to save.' };
 
   // last duplicate check right before saving (skipped for an approved review)
-  if (!viaReview && !payments[0].noPay) {
+  if (!viaReview && !payments[0].noPay && !PI_APP_CALL) {      // the shop app call just checked the ref seconds ago
     for (var i = 0; i < payments.length; i++) {
       var dup = piDupCheck_(payments[i].ref, jos);
       if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
@@ -2133,7 +2133,7 @@ function piRealTime_(ymd, hm) {
   if (ymd < '2026-10-25' && (hm === '15:00' || hm === '16:00')) return false;
   return true;
 }
-function piRefIndex_() {
+function piRefIndex_(tailRows) {
   var raw = SpreadsheetApp.openById(PI_POS_RAW_ID), tzS = raw.getSpreadsheetTimeZone();
   var src = [
     { tab: 'Gcash', ref: 7, amt: 8, date: 1, name: 10, six: 11, label: 'GCash' },
@@ -2145,7 +2145,9 @@ function piRefIndex_() {
     var sh = raw.getSheetByName(s.tab);
     if (!sh || sh.getLastRow() < 2) return;
     var w = Math.max(s.ref, s.amt, s.date, s.name, s.six);
-    var vals = piRetry_(function () { return sh.getRange(2, 1, sh.getLastRow() - 1, w).getValues(); }, 'read ' + s.tab);
+    var first = 2, cnt = sh.getLastRow() - 1;
+    if (tailRows && cnt > tailRows) { first = sh.getLastRow() - tailRows + 1; cnt = tailRows; }      // newest rows only (the tabs grow downward)
+    var vals = piRetry_(function () { return sh.getRange(first, 1, cnt, w).getValues(); }, 'read ' + s.tab);
     vals.forEach(function (r) {
       var day = piDayInTz_(r[s.date - 1], tzS);
       if (day && (!idx.newest || day > idx.newest)) idx.newest = day;
@@ -2306,6 +2308,17 @@ function setupAppPaymentKey() {
   return k;
 }
 
+var PI_APP_TAIL_ROWS = 2500;     // raw GCash rows read for the app check: the newest 2500 (about the last month and more)
+
+/** One PaymentInbox row as an object (same shape as piReadAll_ rows), or null when that row is not this message. */
+function piMsgRowAt_(sh, row, msgId) {
+  if (row < 2) return null;
+  var v = sh.getRange(row, 1, 1, PI_MSG_HEADERS.length).getValues()[0];
+  var o = { _row: row };
+  PI_MSG_HEADERS.forEach(function (h, i) { o[h] = v[i]; });
+  return String(o.MsgID) === String(msgId) ? o : null;
+}
+
 function piAppKeyOk_(p) {
   var k = PropertiesService.getScriptProperties().getProperty('APP_PAYMENT_KEY');
   var g = String(p.key || '');
@@ -2325,20 +2338,24 @@ function piAppReadPayment_(p) {
   var staff = String(p.staff || '').trim() || 'Shop app';
   var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '') || piNewId_('A');
   var sess = { name: staff, userType: 'staff' };
+  var T0 = Date.now(), tm = {};
   var up;
   PI_APP_CALL = true;
   try {
     up = piUpload_({ uploadId: uploadId, jos: jo, serviceType: 'Delivery', paymentType: type === 'Other Online Banking' ? 'Other Online Payment' : 'G-Cash',
       nfiles: '1', f0: p.f0, m0: p.m0 || 'image/jpeg', note: 'Paid in the shop app' }, sess);
   } finally { PI_APP_CALL = false; }
+  tm.upload = Date.now() - T0; var T1 = Date.now();
   if (!up || up.result === 'error' || up.result === 'notfound' || up.result === 'blocked') return { ok: false, error: (up && (up.error || up.message)) || 'Upload failed.' };
 
-  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
-  var m = rows.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0];
+  var msh = piSheet_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var rows = { sheet: msh };
+  var m = piMsgRowAt_(msh, msh.getLastRow(), uploadId);          // the new row is the last one: read just that row
+  if (!m) { var all = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); m = all.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0]; }
   if (!m) return { ok: false, error: 'Upload not found.' };
-  if (String(m.Status) === 'Queued') { piProcessOne_(rows.sheet, m); }      // read now, not on the 60 s queue
-  rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
-  m = rows.rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0];
+  if (String(m.Status) === 'Queued') { piProcessOne_(msh, m); }      // read now, not on the 60 s queue
+  tm.read = Date.now() - T1; var T2 = Date.now();
+  m = piMsgRowAt_(msh, m._row, uploadId) || m;
   var status = String(m.Status);
   var pays = []; try { pays = m.Payments ? JSON.parse(m.Payments) : []; } catch (e) { pays = []; }
   var reads = []; try { reads = m.AIRead ? JSON.parse(m.AIRead) : []; } catch (e2) { reads = []; }
@@ -2354,8 +2371,9 @@ function piAppReadPayment_(p) {
   try {
     var tm = new Date(piIso_(m.Time));
     var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
-    v = piRefVerifyOne_(piRefIndex_(), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    v = piRefVerifyOne_(piRefIndex_(PI_APP_TAIL_ROWS), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
   } catch (e3) { v = { s: 'WAIT', f: 'Raw data check failed: ' + e3 }; }
+  tm.verify = Date.now() - T2; var T3 = Date.now();
   out.verdict = v.s;
   out.reason = ({ OK: 'Matches the raw ' + (v.src || 'GCash') + ' report.', OK6: 'Matches the raw report by its last 6 digits.', WAIT: 'The raw report does not cover this date yet.',
     AMT: 'Ref found in the raw report but the amount differs (raw ' + v.a + ', receipt ' + out.amount + ').', TYPO: 'Ref looks like a typo of raw ref ' + (v.f || '') + '.',
@@ -2369,10 +2387,13 @@ function piAppReadPayment_(p) {
     out.reason = 'Read, but the Delivery Chat needs a review first (' + status + ').';
   } else if (status === 'ReadyToConfirm') {
     var lock = LockService.getScriptLock(); lock.waitLock(30000); PI_LOCK_HELD = true;
-    try { piFinish_(rows.sheet, m, 'NeedsReview', 'Shop app payment: raw data check says ' + v.s + '. Sent for review.', { ReviewNote: out.reason }); }
+    try { piFinish_(msh, m, 'NeedsReview', 'Shop app payment: raw data check says ' + v.s + '. Sent for review.', { ReviewNote: out.reason }); }
     finally { PI_LOCK_HELD = false; lock.releaseLock(); }
   }
-  out.status = String(piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (r) { return String(r.MsgID) === uploadId; })[0].Status);
+  tm.save = Date.now() - T3; tm.total = Date.now() - T0;
+  out.status = accepted && out.ok ? 'Saved' : (accepted ? status : 'NeedsReview');
+  out.timingsMs = tm;
+  Logger.log('appReadPayment timings ' + JSON.stringify(tm));
   return out;
 }
 
