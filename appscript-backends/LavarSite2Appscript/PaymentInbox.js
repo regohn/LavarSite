@@ -362,6 +362,7 @@ function piFoldLock_() {
     var age = d.at ? (Date.now() - new Date(d.at).getTime()) : 0;
     var stale = d.stale === true || (age > 30 * 60 * 1000);
     if (d && d.locked === true && !stale) { out.locked = true; out.reasons = (d.reasons || []).map(String).slice(0, 6); }
+    if (d && !stale && d.stock && d.stock.length) out.stock = d.stock.slice(0, 8).map(function (x) { return { name: String(x.name || ''), stock: Number(x.stock), low: Number(x.low) || 0 }; });      // shop app stock (plastics) shown on the pages
   } catch (e) { Logger.log('foldLock check failed (treated as unlocked): ' + e); }
   cache.put('pi_foldlock', JSON.stringify(out), 90);
   return out;
