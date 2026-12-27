@@ -298,6 +298,8 @@ function piUpdateCells_(sh, headers, rowNum, patch) {
   }
 }
 
+var PI_TIMES = {};          // stage timings (ms) of the current shop app call, returned as timingsMs
+function piTime_(name, fn) { var t = Date.now(); try { return fn(); } finally { PI_TIMES[name] = (PI_TIMES[name] || 0) + (Date.now() - t); } }
 var PI_APP_CALL = false;    // true only inside appReadPayment (the shop app call, key checked)
 var PI_LOCK_HELD = false;   // true while this execution already holds the script lock (every web request / trigger run is its own execution)
 
@@ -1049,7 +1051,7 @@ function piProcessOne_(sh, m) {
   var reads = [];
   for (var i = 0; i < ids.length; i++) {
     var blob = DriveApp.getFileById(ids[i]).getBlob();
-    var out = analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), chosenType === 'Other Online Banking');
+    var out = piTime_('gemini', function () { return analyzeGcashScreenshot(Utilities.base64Encode(blob.getBytes()), blob.getContentType(), chosenType === 'Other Online Banking'); });
     var parsed = JSON.parse(out.getContent());
     if (parsed.error) throw new Error(parsed.error);
     parsed.fileId = ids[i];
@@ -1112,7 +1114,7 @@ function piProcessOne_(sh, m) {
   var flags = [], review = [], warn = [];
   var joInfo = [];
   for (var j = 0; j < jos.length; j++) {
-    var info = piLookupJo_(jos[j]);
+    var info = piTime_('jolookup', function () { return piLookupJo_(jos[j]); });
     if (!info) { review.push('JO ' + jos[j] + ' was not found in the Combined list yet.'); continue; }
     joInfo.push(info);
   }
@@ -1133,7 +1135,7 @@ function piProcessOne_(sh, m) {
 
   // A reference number that is already used on another JO is not allowed: the upload is rejected, nothing is saved.
   for (var di = 0; di < payments.length && !noRef; di++) {
-    var dup = piDupCheck_(payments[di].ref, jos);
+    var dup = piTime_('dupcheck', function () { return piDupCheck_(payments[di].ref, jos); });
     if (dup) {
       piFinish_(sh, m, 'Rejected', 'Ref # ' + payments[di].ref + ' already used on JO ' + dup.jor + (dup.customer ? ' (' + dup.customer + ')' : '') +
         '.\nUpload not allowed. Nothing was saved.', { AIRead: JSON.stringify(reads), Payments: JSON.stringify(payments), Customer: customer, LastError: '' });
@@ -1181,7 +1183,7 @@ function piProcessOne_(sh, m) {
   // Delivery tab: is this JO already a delivery record (the payment is added to it) or new (a new row is created)?
   var deliveryLines = [];
   jos.forEach(function (jo) {
-    var d = piDeliveryInfo_(jo);
+    var d = piTime_('deliveryinfo', function () { return piDeliveryInfo_(jo); });
     if (d.error) { deliveryLines.push('JO ' + jo + ': could not check the Delivery tab.'); return; }
     if (!d.exists) { deliveryLines.push('JO ' + jo + ': no delivery record yet. A new ' + (m.ServiceType || 'Delivery') + ' row will be created.'); return; }
     var who = d.staff ? ' (delivered by ' + d.staff + (d.when ? ', ' + d.when : '') + ')' : '';
@@ -2339,6 +2341,7 @@ function piAppReadPayment_(p) {
   var uploadId = String(p.uploadId || '').replace(/[^A-Za-z0-9_-]/g, '') || piNewId_('A');
   var sess = { name: staff, userType: 'staff' };
   var T0 = Date.now(), tm = {};
+  PI_TIMES = {};
   var up;
   PI_APP_CALL = true;
   try {
@@ -2371,7 +2374,7 @@ function piAppReadPayment_(p) {
   try {
     var tm = new Date(piIso_(m.Time));
     var day = new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
-    v = piRefVerifyOne_(piRefIndex_(PI_APP_TAIL_ROWS), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
+    v = piRefVerifyOne_(piTime_('rawindex', function () { return piRefIndex_(PI_APP_TAIL_ROWS); }), pay.ref, Number(pay.amount), String(pay.paymentType || type), day);
   } catch (e3) { v = { s: 'WAIT', f: 'Raw data check failed: ' + e3 }; }
   tm.verify = Date.now() - T2; var T3 = Date.now();
   out.verdict = v.s;
@@ -2392,8 +2395,9 @@ function piAppReadPayment_(p) {
   }
   tm.save = Date.now() - T3; tm.total = Date.now() - T0;
   out.status = accepted && out.ok ? 'Saved' : (accepted ? status : 'NeedsReview');
+  for (var tk in PI_TIMES) tm[tk] = PI_TIMES[tk];
   out.timingsMs = tm;
-  Logger.log('appReadPayment timings ' + JSON.stringify(tm));
+  console.log('appReadPayment timings ' + JSON.stringify(tm));
   return out;
 }
 
