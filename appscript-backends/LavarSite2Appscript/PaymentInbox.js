@@ -2469,7 +2469,7 @@ function piAppDeliveryFor_(p) {
     var idx = null;
     rows.forEach(function (r) {
       if (!r.hasRef) return;
-      if (!idx) idx = piRefIndex_();
+      if (!idx) idx = piRefIndexCached_(false);      // newest rows only, from the cache (the full tabs take 37 s); older refs show NF here
       var v = piRefVerifyOne_(idx, r.ref, Number(r.amount) || null, r.paymentType, null);
       r.verdict = v.s; r.validated = v.s === 'OK' || v.s === 'OK6';
     });
@@ -2496,4 +2496,13 @@ function inboxTimeStages() {
   var png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
   t('Gemini on a blank image', function () { return analyzeGcashScreenshot(png, 'image/png', true).getContent().slice(0, 80); });
   Logger.log(out.join('\n'));
+}
+
+
+/** Editor only: the last 8 PaymentInbox rows (time, who, JO, status, error, first line of the text), to see what the shop app calls did. */
+function inboxPeek() {
+  var all = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.slice(-8);
+  Logger.log(all.map(function (m) {
+    return [piIso_(m.Time), m.Sender, m.Kind, m.JOs, m.Status, m.PaymentType, String(m.LastError || '').slice(0, 120), String(m.Text || '').replace(/\n/g, ' / ').slice(0, 200), String(m.AIRead || '').slice(0, 220)].join(' | ');
+  }).join('\n'));
 }
