@@ -1757,17 +1757,7 @@
       (function () {
         var URL_ = "https://script.google.com/macros/s/AKfycbxJRJ89v5jwsUgqKYHaYvHfTf57Sfj0tNI6Lb1ixw1QE3Qm2GF6k194BVMA0e-x3UjB/exec?action=foldLock";
         function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
-        function stockBar(d) {
-          var pl = ((d && d.stock) || []).filter(function (x) { return /plastic/i.test(x.name) && isFinite(x.stock); });
-          var el = document.getElementById("stockBarTop");
-          if (!pl.length || (d && d.stale === true)) { if (el) el.remove(); return; }
-          var low = pl.some(function (x) { return x.stock <= x.low; });
-          if (!el) { el = document.createElement("div"); el.id = "stockBarTop"; el.style.cssText = "position:sticky;top:0;z-index:9999;padding:8px 14px;text-align:center;font:700 13px sans-serif"; document.body.insertBefore(el, document.body.firstChild); }
-          el.style.background = low ? "#b71c1c" : "#e8f1fb"; el.style.color = low ? "#fff" : "#0d47a1";
-          el.innerHTML = (low ? "\u26A0 LAUNDRY PLASTICS LOW: " : "Laundry plastics: ") + pl.map(function (x) { return esc(x.name.replace(/^laundry plastics\s*/i, "")) + " " + x.stock + " pcs left" + (x.stock <= x.low ? " (low at " + x.low + ")" : ""); }).join(" \u00B7 ");
-        }
         function apply(d) {
-          stockBar(d);
           var age = d && d.at ? Date.now() - new Date(d.at).getTime() : 0;
           var on = !!(d && d.locked === true && d.stale !== true && !(age > 30 * 60 * 1000));
           var el = document.getElementById("foldLockOverlay");
