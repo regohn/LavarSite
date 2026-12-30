@@ -1731,8 +1731,10 @@ function piAssociate_(ref, jo) {
 function piSave_(sh, m, who, viaReview) {
   var payments = JSON.parse(m.Payments || '[]');
   var flags = JSON.parse(m.Flags || '[]');
+  piHealExtraJos_(sh, m);                          // a list Sheets turned into a number is restored before anything is attached
   var jos = piParseJos_(m.JOs);
   if (!payments.length) return { ok: false, text: 'Nothing to save.' };
+  var saveStart = Date.now();
 
   // last duplicate check right before saving (skipped for an approved review)
   if (!viaReview && !payments[0].noPay && !PI_APP_CALL) {      // the shop app call just checked the ref seconds ago
@@ -1767,6 +1769,7 @@ function piSave_(sh, m, who, viaReview) {
   var portalPaidNow = null;
   var attachList = jos.slice(1).concat(piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); }));
   for (var j = 0; j < attachList.length; j++) {
+    if (Date.now() - saveStart > 170000) { problems.push('JO ' + attachList[j] + ': not attached yet (time limit), run inboxReattachExtras'); continue; }
     if (portalPaidNow === null) portalPaidNow = piPortalPaidSet_();
     if (portalPaidNow[String(attachList[j]).toLowerCase()] && piParseJos_(m.ExtraJOs).indexOf(attachList[j]) > -1) { problems.push('JO ' + attachList[j] + ': already paid in the Payments Portal, not attached'); continue; }
     var err = piAssociate_(payments[0].ref, attachList[j]);
@@ -1950,6 +1953,37 @@ function piAdminDecision_(p) {
   }
 }
 
+
+/**
+ * Editor function (read the log): for Saved uploads of the last 3 days, attaches each associated JO that does not carry the upload's ref yet.
+ * Restores a mangled ExtraJOs first. Safe to run again (JOs that already have the ref are skipped).
+ */
+function inboxReattachExtras() {
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+  var since = Date.now() - 3 * 86400000, refs = null, out = [];
+  rows.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || String(m.Status) !== 'Saved' || !String(m.ExtraJOs || '').trim()) return;
+    var t = m.Time instanceof Date ? m.Time : new Date(m.Time);
+    if (t.getTime() < since) return;
+    piHealExtraJos_(rows.sheet, m);
+    var pay; try { pay = JSON.parse(m.Payments || '[]')[0]; } catch (e) { pay = null; }
+    if (!pay || !pay.ref) return;
+    if (!refs) refs = piDeliveryRefMap_();
+    var done = [], bad = [];
+    piParseJos_(m.ExtraJOs).filter(piIsJo_).forEach(function (jo) {
+      if (refs[jo] && String(refs[jo]).indexOf(String(pay.ref)) > -1) return;
+      var err = piAssociate_(pay.ref, jo);
+      if (err) bad.push(err); else done.push(jo);
+    });
+    if (done.length || bad.length) {
+      piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: piNowIso_(), Sender: 'System', Kind: 'system',
+        Text: 'Attached ref ' + pay.ref + ' to JO ' + (done.join(', ') || 'none') + (bad.length ? '\n\u26a0 Could not attach: ' + bad.join('; ') : ''), JOs: m.JOs });
+      out.push(m.MsgID + ': attached ' + done.join(',') + (bad.length ? ' | problems ' + bad.join('; ') : ''));
+    }
+  });
+  Logger.log(out.length ? out.join('\n') : 'Nothing to attach.');
+  return out;
+}
 
 // ------------------------------------------------------------------
 //  Unconfirmed uploads + daily email to the admin
