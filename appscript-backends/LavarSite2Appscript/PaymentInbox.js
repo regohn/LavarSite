@@ -287,15 +287,19 @@ function piReadAll_(name, headers) {
   return { sheet: sh, rows: rows };
 }
 
+/** A list of numbers such as "50140,31606,31380": Sheets would read it as ONE number (thousands separators) and lose the digits. Such cells are stored as text. */
+function piIsNumList_(v) { return typeof v === 'string' && /^[0-9]+(\s*,\s*[0-9]+)+$/.test(v); }
+
 function piWriteRow_(sh, headers, rowNum, obj) {
   var arr = headers.map(function (h) { return obj[h] === undefined ? '' : obj[h]; });
+  arr.forEach(function (v, i) { if (piIsNumList_(v)) sh.getRange(rowNum, i + 1).setNumberFormat('@'); });
   sh.getRange(rowNum, 1, 1, headers.length).setValues([arr]);
 }
 
 function piUpdateCells_(sh, headers, rowNum, patch) {
   for (var k in patch) {
     var idx = headers.indexOf(k);
-    if (idx > -1) sh.getRange(rowNum, idx + 1).setValue(patch[k]);
+    if (idx > -1) { var cell = sh.getRange(rowNum, idx + 1); if (piIsNumList_(patch[k])) cell.setNumberFormat('@'); cell.setValue(patch[k]); }
   }
 }
 
@@ -323,6 +327,21 @@ function piNowIso_() { return Utilities.formatDate(new Date(), 'Asia/Manila', "y
 
 /** A real JO number: 4-7 digits, no leading zero (rules out stray cells like 5, 44 or a 13-digit payment ref). */
 function piIsJo_(t) { return /^[1-9][0-9]{3,6}$/.test(String(t)); }
+
+/** An ExtraJOs cell that Sheets turned into a number (e.g. 5.0140316063138e+44) lost its digits: restore the list from the chat's last "associated JO ..." system line. */
+function piHealExtraJos_(sh, m) {
+  var v = m.ExtraJOs;
+  if (!(typeof v === 'number' || /^[0-9.]+e\+[0-9]+$/i.test(String(v || '').trim()))) return;
+  var list = '';
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (r) {
+    if (String(r.ChatID) !== String(m.ChatID) || r.Kind !== 'system') return;
+    var mt = String(r.Text || '').match(/associated JO ([0-9, ]+?) with this payment/);
+    if (mt) list = piParseJos_(mt[1]).join(',');
+  });
+  piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { ExtraJOs: list });
+  m.ExtraJOs = list;
+  Logger.log('piHealExtraJos_ ' + m.MsgID + ' -> ' + list);
+}
 
 function piParseJos_(s) {
   var seen = {}, out = [];
@@ -1050,6 +1069,7 @@ function piProcessOne_(sh, m) {
   piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Reading', Attempts: attempts });
   m.Attempts = attempts;
 
+  piHealExtraJos_(sh, m);
   var jos = piParseJos_(m.JOs);
   var ids = String(m.PictureIDs).split(',').filter(String).slice(0, 1);   // only the 1st picture is the payment screenshot
 
