@@ -321,6 +321,9 @@ function piAppendMsg_(obj) {
 
 function piNowIso_() { return Utilities.formatDate(new Date(), 'Asia/Manila', "yyyy-MM-dd'T'HH:mm:ssXXX"); }
 
+/** A real JO number: 4-7 digits, no leading zero (rules out stray cells like 5, 44 or a 13-digit payment ref). */
+function piIsJo_(t) { return /^[1-9][0-9]{3,6}$/.test(String(t)); }
+
 function piParseJos_(s) {
   var seen = {}, out = [];
   String(s || '').split(/[^0-9]+/).forEach(function (t) {
@@ -1127,7 +1130,7 @@ function piProcessOne_(sh, m) {
   }
   var customer = joInfo.length ? joInfo[0].customer : '';
   // JOs the staff member associated with this payment (they count toward the JO total and are attached on Confirm)
-  var extras = piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0; });
+  var extras = piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); });   // stray non-JO values are ignored
   var portalPaid = extras.length ? piPortalPaidSet_() : {};
   var extraInfo = [];
   extras.forEach(function (x) {
@@ -1445,7 +1448,7 @@ function piPosRows_(matchFn, paidMonths, limit) {
   for (var i = 0; i < vals.length; i++) {
     var r = vals[i];
     var jo = String(r[1] == null ? '' : r[1]).trim().replace(/^#/, '');
-    if (!jo) continue;
+    if (!jo || !piIsJo_(jo)) continue;      // skip junk cells in the Unreported sheet that are not JO numbers
     var paid = r[5], unpaid = /^\[?\s*unpaid\s*\]?$/i.test(String(paid == null ? '' : paid).trim());
     var paidTs = 0;
     if (paid instanceof Date) paidTs = paid.getTime();
@@ -1641,7 +1644,7 @@ function piAssocPreSave_(p, sess) {
     var want = piParseJos_(p.jos), wantSet = {}; want.forEach(function (j) { wantSet[j] = true; });
     var cands = want.length ? piAssocPreCandidatesFor_(t, wantSet) : [];
     var allowed = cands.filter(function (x) { return !x.blocked; }).map(function (x) { return String(x.jor); });
-    var picked = want.filter(function (j) { return allowed.indexOf(j) > -1; });
+    var picked = want.filter(function (j) { return piIsJo_(j) && allowed.indexOf(j) > -1; });
     var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
     var m = msgs.rows.filter(function (x) { return String(x.MsgID) === String(t.m.MsgID); })[0];
     if (['ReadyToConfirm', 'NeedsReview'].indexOf(String(m.Status)) < 0) return { result: 'error', error: 'This upload is ' + m.Status + ' now.' };
@@ -1762,7 +1765,7 @@ function piSave_(sh, m, who, viaReview) {
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
   });
   var portalPaidNow = null;
-  var attachList = jos.slice(1).concat(piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0; }));
+  var attachList = jos.slice(1).concat(piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); }));
   for (var j = 0; j < attachList.length; j++) {
     if (portalPaidNow === null) portalPaidNow = piPortalPaidSet_();
     if (portalPaidNow[String(attachList[j]).toLowerCase()] && piParseJos_(m.ExtraJOs).indexOf(attachList[j]) > -1) { problems.push('JO ' + attachList[j] + ': already paid in the Payments Portal, not attached'); continue; }
