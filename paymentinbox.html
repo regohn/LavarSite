@@ -156,7 +156,7 @@
   .mdet .post.ro { margin: 0 28px 0 64px; border-left: 4px solid var(--green); border-radius: 0 8px 8px 0; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
   .post.ro { margin-bottom: 0; }
   body.foldlocked #composer, body.foldlocked [data-add] { display: none !important; }
-  .post.ro .actions .btns, .post.ro [data-add] { display: none !important; }
+  .post.ro:not(.adm) .actions .btns, .post.ro [data-add] { display: none !important; }   /* admin sees Confirm / Not right on a staff member's upload in the Master view */
   .jod { padding: 4px 12px 2px 50px; font-size: 11px; color: var(--mut); }
   .jod b { color: #333; }
   .post.ro .post-b { padding-left: 12px; }
@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-2";
+const PAGE_VERSION = "2026-12-30-3";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -987,7 +987,7 @@ function renderMaster() {
         <td class="num">${x.amount == null ? "" : "₱" + Number(x.amount).toFixed(2)}</td>
         <td><span class="chip ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span>${x.confirmedBy ? ` <small>by ${esc(x.confirmedBy)}</small>` : ""}${["ReadyToConfirm", "NeedsReview", "Failed", "Rejected", "Queued"].indexOf(x.status) > -1 ? ` <button class="ghost small" data-rm="${esc(x.msgId)}" title="Delete this upload" style="color:#c0392b;border-color:#c0392b;padding:0 5px;height:18px">🗑</button>` : ""}</td><td>${vfCell(x)}</td></tr>`;
       if (open && x.hist) html += `<tr class="mdet"><td colspan="8"><div class="post ro"><div class="post-b"><div class="item"><div class="meta">${esc(x.uploader || "")} · ${esc(x.timeText || fmtTime(x.time))}${x.serviceType ? " · " + esc(x.serviceType) : ""}${x.paymentTypeLabel ? " · " + esc(x.paymentTypeLabel) : ""}</div>${x.pictures.length ? `<div class="meta">${x.pictures.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">Picture ${i + 1}</a>`).join(" · ")}</div>` : ""}${x.note ? `<div class="txt"><b>Comments:</b> ${esc(x.note)}</div>` : ""}<div class="meta">Delivery tab record (read only, not uploaded through this chat).</div></div></div></div></td></tr>`;
-      else if (open) html += `<tr class="mdet"><td colspan="8"><div class="post ro" data-d="${esc(x.chatId)}">${mChat[x.chatId] ? postHtml(mChat[x.chatId], []) : "Loading…"}</div></td></tr>`;
+      else if (open) html += `<tr class="mdet"><td colspan="8"><div class="post ro${session && session.userType === "admin" ? " adm" : ""}" data-d="${esc(x.chatId)}">${mChat[x.chatId] ? postHtml(mChat[x.chatId], []) : "Loading…"}</div></td></tr>`;
     });
   });
   $("mBody").innerHTML = html;

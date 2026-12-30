@@ -1842,7 +1842,8 @@ function piConfirm_(p, sess) {
       if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
       return { result: 'error', error: res.text };
     }
-    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
+    var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
+    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
     return { result: 'success', status: 'Saved' };
   } finally {
     PI_LOCK_HELD = false;
