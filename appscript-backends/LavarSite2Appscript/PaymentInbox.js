@@ -1754,6 +1754,58 @@ function piAssocSave_(p, sess) {
   }
 }
 
+/** Fast duplicate-ref check for Confirm: reads only the JOR and ref columns of the Delivery tab (a few seconds), instead of the
+ *  lookup web app that reads the whole tab. Same answer shape as piDupCheck_. Falls back to piDupCheck_ when the read fails. */
+function piDupCheckFast_(ref, ownJos) {
+  if (!ref || ref === '000000') return null;
+  try {
+    var id = PropertiesService.getScriptProperties().getProperty('key');
+    var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
+    var j = hdr.indexOf('jor'), g = hdr.indexOf('gcashinfo');
+    if (j < 0 || g < 0) return piDupCheck_(ref, ownJos);
+    var from = Math.min(j, g), to = Math.max(j, g);
+    var rows = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + piColLetter_(from + 1) + '2:' + piColLetter_(to + 1)).values || [];
+    var want = String(ref).trim().toLowerCase();
+    var own = (ownJos || []).map(function (x) { return String(x).replace(/^#/, '').trim().toLowerCase(); });
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var rf = String(r[g - from] == null ? '' : r[g - from]).trim().toLowerCase();
+      if (!rf || rf !== want) continue;
+      var jo = String(r[j - from] == null ? '' : r[j - from]).replace(/^#/, '').trim();
+      if (jo && own.indexOf(jo.toLowerCase()) < 0) return { jor: jo, customer: '' };
+    }
+    return null;
+  } catch (e) {
+    Logger.log('piDupCheckFast_ ' + e);
+    return piDupCheck_(ref, ownJos);
+  }
+}
+/** Gives the ref to the Delivery row of each JO in one pass (JOs typed together). Replaces one slow lookup web app call per JO.
+ *  Returns a list of problem texts (empty = all attached). A JO with no Delivery row, or a different ref already, is reported. */
+function piAttachRefs_(ref, jos) {
+  var problems = [];
+  try {
+    var d = piDeliverySheet_();
+    var sh = d.sheet, jorIdx = d.norm.indexOf('jor'), g = d.norm.indexOf('gcashinfo');
+    if (jorIdx < 0) jorIdx = 0;
+    if (g < 0) return jos.map(function (x) { return 'JO ' + x + ': no ref column'; });
+    var last = sh.getLastRow();
+    var jorCol = last >= 2 ? sh.getRange(2, jorIdx + 1, last - 1, 1).getValues() : [];
+    var refCol = last >= 2 ? sh.getRange(2, g + 1, last - 1, 1).getValues() : [];
+    jos.forEach(function (jo) {
+      var row = -1;
+      for (var i = 0; i < jorCol.length; i++) if (String(jorCol[i][0]).trim() === String(jo).trim()) { row = i; break; }
+      if (row < 0) { problems.push('JO ' + jo + ': Target JO# ' + jo + ' not found in the Delivery tab'); return; }
+      var cur = String(refCol[row][0] == null ? '' : refCol[row][0]).trim();
+      if (cur === ref) return;
+      if (cur !== '' && !/^NOREF/i.test(cur)) { problems.push('JO ' + jo + ': already has ref ' + cur); return; }
+      var cell = sh.getRange(row + 2, g + 1);
+      cell.setNumberFormat('@');
+      cell.setValue(ref);
+    });
+  } catch (e) { problems.push('could not attach: ' + e); }
+  return problems;
+}
 function piAssociate_(ref, jo) {
   try {
     var r = UrlFetchApp.fetch(PI_LOOKUP_URL + '?action=associateGcash&lookupGcashRef=' + encodeURIComponent(ref) + '&lookupJoNum=' + encodeURIComponent(jo), { muteHttpExceptions: true });
@@ -1774,7 +1826,7 @@ function piSave_(sh, m, who, viaReview) {
   // last duplicate check right before saving (skipped for an approved review)
   if (!viaReview && !payments[0].noPay && !PI_APP_CALL) {      // the shop app call just checked the ref seconds ago
     for (var i = 0; i < payments.length; i++) {
-      var dup = piDupCheck_(payments[i].ref, jos);
+      var dup = piTime_('dupcheck_fast', function () { return piDupCheckFast_(payments[i].ref, jos); });
       if (dup) return { ok: false, text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
     }
   }
@@ -1796,19 +1848,22 @@ function piSave_(sh, m, who, viaReview) {
     return { ok: true, uid: uids.join(','), text: 'Saved.\n' + lines.join('\n') };
   }
   payments.forEach(function (pay, idx) {
-    var r = piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : (pictureUrls.slice(idx, idx + 1).length ? pictureUrls.slice(idx, idx + 1) : pictureUrls.slice(0, 1)),
-      String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery');
+    var r = piTime_('delivery_write', function () { return piWritePayment_(primary, customer, pay, flags, who, idx === 0 ? pictureUrls : (pictureUrls.slice(idx, idx + 1).length ? pictureUrls.slice(idx, idx + 1) : pictureUrls.slice(0, 1)),
+      String(m.Note || ''), viaReview ? 'approved by review' : '', PI_SERVICE_TYPES.indexOf(String(m.ServiceType)) > -1 ? String(m.ServiceType) : 'Delivery'); });
     uids.push(r.uid);
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
   });
   var portalPaidNow = null;
   // JOs of the same delivery (typed together): their Delivery row gets the ref, as before.
   var attachList = jos.slice(1);
-  for (var j = 0; j < attachList.length; j++) {
-    if (Date.now() - saveStart > 170000) { problems.push('JO ' + attachList[j] + ': not attached yet (time limit)'); continue; }
+  if (attachList.length) {
     if (portalPaidNow === null) portalPaidNow = piPortalPaidSet_();
-    var err = piAssociate_(payments[0].ref, attachList[j]);
-    if (err) problems.push(err); else lines.push('JO ' + attachList[j] + ' · ref ' + payments[0].ref + ' attached');
+    var attachProblems = piTime_('attach', function () { return piAttachRefs_(payments[0].ref, attachList); });
+    attachList.forEach(function (x) {
+      var bad = attachProblems.filter(function (t) { return t.indexOf('JO ' + x + ':') === 0; })[0];
+      if (!bad) lines.push('JO ' + x + ' · ref ' + payments[0].ref + ' attached');
+    });
+    attachProblems.forEach(function (t) { problems.push(t); });
   }
   // JOs chosen in the Associate window: not written to the Delivery tab. The shop app reads them (appAssociationsSince / appAssociationsFor).
   var assoc = piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); });
@@ -1842,13 +1897,17 @@ function piConfirm_(p, sess) {
       return { result: 'success', status: 'NeedsReview' };
     }
 
+    PI_TIMES = {};
+    var confirmStart = Date.now();
     var res = piSave_(rows.sheet, m, sess.name, false);
+    var tmText = '';
+    try { tmText = '\n(Confirm took ' + Math.round((Date.now() - confirmStart) / 1000) + ' s' + Object.keys(PI_TIMES).map(function (k) { return ', ' + k + ' ' + Math.round(PI_TIMES[k] / 1000) + ' s'; }).join('') + ')'; } catch (te) { tmText = ''; }
     if (!res.ok) {
       if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
       return { result: 'error', error: res.text };
     }
     var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
-    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
+    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.' + tmText, { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
     return { result: 'success', status: 'Saved' };
   } finally {
     PI_LOCK_HELD = false;
