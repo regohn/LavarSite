@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-5";
+const PAGE_VERSION = "2026-12-30-6";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -329,13 +329,13 @@ function deviceId() {
   return d;
 }
 
-async function api(action, fields = {}) {
+async function api(action, fields = {}, timeoutMs = 90000) {
   const body = new URLSearchParams();
   body.append("action", action);
   if (session) body.append("token", session.token);
   for (const k in fields) body.append(k, fields[k]);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 90000);
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetch(INBOX_URL, { method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, signal: ctl.signal });
     let data;
@@ -1086,11 +1086,30 @@ async function deleteUpload(uploadId, btn) {
   btn.disabled = false;
   reloadAll();
 }
+const confirming = new Set();     // uploads whose Confirm is running (saving into the Delivery tab can take 1-2 minutes)
 async function confirmUpload(uploadId, decision, btn, note) {
-  btn.disabled = true;
-  const r = await api("inboxConfirm", { uploadId, decision, note: note || "" }).catch(() => ({ result: "error", error: "No connection. Please press it again." }));
-  if (r.result !== "success") toast(r.error || "Could not save."); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
-  btn.disabled = false; reloadAll();
+  if (confirming.has(uploadId)) { toast("Still saving this one, please wait. Do not press it again.", 6000); return; }
+  confirming.add(uploadId);
+  const label = btn.textContent; btn.disabled = true;
+  if (decision === "confirm") { btn.textContent = "Saving… (up to 2 min)"; toast("Saving… this can take 1–2 minutes. Please do not press it again.", 8000); }
+  let r = await api("inboxConfirm", { uploadId, decision, note: note || "" }, 280000).catch(() => null);
+  if (!r) {
+    // no answer: the server may still be saving. Look at the upload for up to 3 minutes before saying anything.
+    for (let i = 0; i < 18 && !r; i++) {
+      await new Promise(res => setTimeout(res, 10000));
+      const m = masterRows.filter(x => x.msgId === uploadId)[0];
+      const f = await api(masterOn ? "inboxMaster" : "inboxFeed", masterOn ? {} : {}).catch(() => null);
+      if (f && f.result === "success") {
+        const rows = masterOn ? (f.rows || []) : [].concat(...(f.chats || []).map(c => c.messages || []).map(a => a.map(z => ({ msgId: z.msgId, status: z.status }))));
+        const cur = rows.filter(z => z.msgId === uploadId)[0];
+        if (cur && cur.status !== "ReadyToConfirm") r = { result: "success" };
+      }
+    }
+    if (!r) r = { result: "error", error: "No answer from the server yet. Do not press Confirm again; reload this page in a minute and check the status." };
+  }
+  confirming.delete(uploadId);
+  if (r.result !== "success") toast(r.error || "Could not save.", 9000); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
+  btn.disabled = false; btn.textContent = label; reloadAll();
 }
 let editTarget = null;
 async function editCall(fields, okMsg) {
