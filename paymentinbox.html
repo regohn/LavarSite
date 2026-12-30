@@ -183,7 +183,7 @@
     <div class="login">
       <h2>Delivery Inbox</h2>
       <div>Choose your name</div>
-      <select id="userSelect" style="width:100%;padding:8px;font-size:15px"><option value="">Loading names…</option></select>
+      <select id="userSelect" style="width:100%;padding:8px;font-size:15px"><option value="">- choose your name -</option></select>
       <div style="margin-top:8px">Password</div>
       <input id="pinInput" type="password" autocomplete="current-password" maxlength="60" />
       <div class="err" id="loginErr"></div>
@@ -255,7 +255,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-8";
+const PAGE_VERSION = "2026-12-30-9";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -392,6 +392,7 @@ function show(view) {
   $("composer").classList.toggle("hidden", view === "loginView");
   $("logoutBtn").classList.toggle("hidden", view === "loginView");
 }
+const DEFAULT_NAMES = ["Admin", "Edward", "Josh", "Joshua", "Mia", "Nida", "Norie"];   // starting list only; the real list is fetched from the server in the background
 function fillNames(names) {
   const sel = $("userSelect"), keep = sel.value || localStorage.getItem("pi_lastuser") || "";
   sel.innerHTML = '<option value="">- choose your name -</option>' + (names || []).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
@@ -402,7 +403,8 @@ async function loadNames() {
   // the last list is shown at once, so a slow server does not leave the page on "Loading names…"; it is refreshed in the background
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem("pi_names") || "null"); } catch (e) { cached = null; }
-  if (cached && cached.length) fillNames(cached);
+  if (!(cached && cached.length)) cached = DEFAULT_NAMES;   // built-in list, so the names show at once even on the first visit
+  fillNames(cached);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const r = await api("inboxLoginNames", {}, 60000);
@@ -412,7 +414,7 @@ async function loadNames() {
       return;
     } catch (e) { await new Promise(res => setTimeout(res, 3000)); }
   }
-  if (!(cached && cached.length)) sel.innerHTML = '<option value="">Could not load names. The server is busy. Reload in a minute.</option>';
+  // the names shown stay; only the background refresh failed
 }
 async function doLogin() {
   const username = $("userSelect").value, password = $("pinInput").value;
