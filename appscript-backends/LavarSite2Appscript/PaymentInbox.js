@@ -1510,6 +1510,46 @@ function piDeliveryRefMap_() {
   return map;
 }
 
+/** JOs whose own Delivery row already holds a payment screenshot. */
+function piDeliveryPicSet_() {
+  var set = {};
+  try {
+    var id = PropertiesService.getScriptProperties().getProperty('key');
+    var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
+    var j = hdr.indexOf('jor'), mc = ['media', 'media2', 'media3'].map(function (n) { return hdr.indexOf(n); }).filter(function (i) { return i > -1; });
+    if (j < 0 || !mc.length) return set;
+    var from = Math.min.apply(null, mc.concat([j])), to = Math.max.apply(null, mc.concat([j]));
+    var rows = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + piColLetter_(from + 1) + '2:' + piColLetter_(to + 1)).values || [];
+    rows.forEach(function (r) {
+      var jo = String(r[j - from] == null ? '' : r[j - from]).trim();
+      if (jo && mc.some(function (i) { return String(r[i - from] == null ? '' : r[i - from]).trim() !== ''; })) set[jo] = true;
+    });
+  } catch (e) { Logger.log('piDeliveryPicSet_ ' + e); }
+  return set;
+}
+
+/** JOs already linked to another payment upload (ExtraJOs of any other upload that is not deleted or rejected). */
+function piAssociatedElsewhere_(thisMsgId) {
+  var set = {};
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || String(m.MsgID) === String(thisMsgId) || ['Deleted', 'Rejected', 'Failed'].indexOf(String(m.Status)) > -1) return;
+    piParseJos_(m.ExtraJOs).forEach(function (jo) { set[jo] = String(m.MsgID); });
+  });
+  return set;
+}
+
+/** Why a JO cannot be ticked ('' = it can). A JO paid in POS stays paid there; it can be linked to this payment only when nothing else claims it. */
+function piAssocBlockReason_(x, ctx) {
+  var jo = String(x.jo), lo = jo.toLowerCase();
+  if (x.status === 'PAID') {
+    if (ctx.portal[lo] || (x.reported && !/^[#]?\s*0?\s*$/.test(String(x.reported)))) return 'Reported in the Payments Portal';
+  } else if (ctx.portal[lo]) return 'Already paid in the Payments Portal';
+  if (ctx.refs[jo]) return 'Already has payment ref ' + ctx.refs[jo];
+  if (x.status === 'PAID' && ctx.pics[jo]) return 'Has a delivery screenshot';
+  if (ctx.assoc[jo]) return 'Already associated with another payment';
+  return '';
+}
+
 /** The staff member's own upload that is not saved yet and was read as a real payment. */
 function piAssocPreTarget_(p, sess) {
   var m = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.filter(function (x) { return String(x.MsgID) === String(p.uploadId) && x.Kind === 'upload'; })[0];
@@ -1521,6 +1561,8 @@ function piAssocPreTarget_(p, sess) {
   if (!pay || pay.noPay) return { error: 'This upload has no payment amount to cover.' };
   return { m: m, chat: chat, pay: pay, customer: String(m.Customer || chat.Customer || '') };
 }
+
+var PI_ASSOC_PAID_MONTHS = 12;     // paid-in-POS JOs listed in the Associate window (Willmar 2026-12-30)
 
 function piAssocPreCandidates_(t, q) {
   var own = piParseJos_(t.m.JOs);
@@ -1535,14 +1577,10 @@ function piAssocPreCandidates_(t, q) {
     } catch (e) { Logger.log('piAssocPreCandidates_ ' + e); }
     matchFn = function (x) { var cn = piNormName_(x.customer); return cn.indexOf(text) > -1 || raw[cn] === true || x.jo.toLowerCase().indexOf(text) > -1; };
   }
-  var rows = piPosRows_(matchFn, 2, exact ? 0 : 300);
-  var portal = piPortalPaidSet_();
-  var refs = piDeliveryRefMap_();
+  var rows = piPosRows_(matchFn, PI_ASSOC_PAID_MONTHS, exact ? 0 : 300);
+  var ctx = { portal: piPortalPaidSet_(), refs: piDeliveryRefMap_(), pics: piDeliveryPicSet_(), assoc: piAssociatedElsewhere_(t.m.MsgID) };
   return rows.filter(function (x) { return own.indexOf(x.jo) < 0; }).map(function (x) {
-    var blocked = '';
-    if (x.status === 'PAID') blocked = 'Paid in POS';
-    else if (portal[String(x.jo).toLowerCase()]) blocked = 'Already paid in the Payments Portal';
-    else if (refs[x.jo]) blocked = 'Already has payment ref ' + refs[x.jo];
+    var blocked = piAssocBlockReason_(x, ctx);
     return { jor: x.jo, customer: x.customer, totalAmount: x.total, date: x.date, status: x.status, paidDate: x.paidDate, reported: x.reported, blocked: blocked };
   });
 }
@@ -1575,13 +1613,10 @@ function piRecheck_(p, sess) {
 /** Same checks as the list, but for exactly these JOs (any customer: the user may have searched another name). */
 function piAssocPreCandidatesFor_(t, wantSet) {
   var own = piParseJos_(t.m.JOs);
-  var rows = piPosRows_(function (x) { return wantSet[x.jo] === true; }, 2, 0);
-  var portal = piPortalPaidSet_(), refs = piDeliveryRefMap_();
+  var rows = piPosRows_(function (x) { return wantSet[x.jo] === true; }, PI_ASSOC_PAID_MONTHS, 0);
+  var ctx = { portal: piPortalPaidSet_(), refs: piDeliveryRefMap_(), pics: piDeliveryPicSet_(), assoc: piAssociatedElsewhere_(t.m.MsgID) };
   return rows.filter(function (x) { return own.indexOf(x.jo) < 0; }).map(function (x) {
-    var blocked = '';
-    if (x.status === 'PAID') blocked = 'Paid in POS';
-    else if (portal[String(x.jo).toLowerCase()]) blocked = 'Already paid in the Payments Portal';
-    else if (refs[x.jo]) blocked = 'Already has payment ref ' + refs[x.jo];
+    var blocked = piAssocBlockReason_(x, ctx);
     return { jor: x.jo, blocked: blocked };
   });
 }

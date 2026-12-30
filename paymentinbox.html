@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-28-2";
+const PAGE_VERSION = "2026-12-30-1";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -617,7 +617,7 @@ function apmRows() {
       <td style="padding:6px;text-align:center"><input type="checkbox" data-apmpick="${esc(i.jor)}" ${apm.picked.has(i.jor) ? "checked" : ""} ${dis ? "disabled" : ""}></td>
       <td style="padding:6px">${esc(i.date || "")}</td><td style="padding:6px;font-weight:bold">${esc(i.jor)}</td><td style="padding:6px">${esc(i.customer || "")}</td>
       <td style="padding:6px;text-align:right">${apNum(i.totalAmount).toFixed(2)}</td>
-      <td style="padding:6px;text-align:center">${apmBadge(i)}${i.blocked && !paid ? `<div style="font-size:10px;color:#7a5b00">${esc(i.blocked)}</div>` : ""}</td>
+      <td style="padding:6px;text-align:center">${apmBadge(i)}${i.blocked ? `<div style="font-size:10px;color:#7a5b00">${esc(i.blocked)}</div>` : ""}</td>
       <td style="padding:6px;text-align:center">${esc(i.reported || "")}</td></tr>`;
   }).join("");
 }
@@ -631,7 +631,7 @@ function apmRender(full) {
     el.innerHTML = `<div style="background:#fefefe;margin:6% auto;padding:20px;border:1px solid #888;width:80%;max-width:640px;border-radius:10px;box-shadow:0 4px 8px rgba(0,0,0,.2)">
       <h3 style="margin:0 0 6px;color:#007bff">JOs in POS for ${esc(apm.customer || "this customer")}</h3>
       <p id="apmInfo" style="font-size:12px;margin:0 0 6px;color:#555"></p>
-      <div style="font-size:11px;margin:0 0 6px;padding:4px 6px;background:#fff3cd;border:1px solid #ffe08a;border-radius:4px;color:#7a5b00">🧾 Lists JOs still <b>[UNPAID]</b> in POS (red) plus JOs <b>paid in POS in the last 2 months</b> (green, cannot be selected). Tick every JO this payment covers, then press Save.</div>
+      <div style="font-size:11px;margin:0 0 6px;padding:4px 6px;background:#fff3cd;border:1px solid #ffe08a;border-radius:4px;color:#7a5b00">🧾 Lists JOs still <b>[UNPAID]</b> in POS (red) plus JOs <b>paid in POS in the last 12 months</b> (green). A paid JO stays paid in POS and can be ticked only if it is not reported in the Payments Portal, has no payment ref or screenshot of its own, and is not linked to another payment. Tick every JO this payment covers, then press Save.</div>
       <input type="text" id="apmSearch" placeholder="Search customer or JO#..." style="width:100%;box-sizing:border-box;margin:0 0 6px" value="${esc(apm.q)}">
       <p id="apmCount" style="font-size:11px;color:#888;margin:0 0 4px"></p>
       <div style="max-height:50vh;overflow-y:auto;margin-bottom:12px"><table style="width:100%;border-collapse:collapse;font-size:12px;background:white">
@@ -647,7 +647,7 @@ function apmRender(full) {
   $("apmInfo").textContent = ""; $("apmInfo").innerHTML = apmTotals();
   const items = apm.data ? apm.data.items : [];
   const paidN = items.filter(i => i.status === "PAID").length;
-  $("apmCount").textContent = apm.loading ? "Searching..." : (items.length ? (items.length - paidN) + " UNPAID in POS + " + paidN + " paid in the last 2 months" : "");
+  $("apmCount").textContent = apm.loading ? "Searching..." : (items.length ? (items.length - paidN) + " UNPAID in POS + " + paidN + " paid in the last 12 months" : "");
   $("apmBody").innerHTML = apmRows();
   $("apmSave").disabled = !!apm.saving; $("apmSave").textContent = apm.saving ? "Saving…" : "Save and check again";
 }
