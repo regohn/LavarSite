@@ -29,7 +29,7 @@ var PI_CHAT_HEADERS = ['ChatID', 'JOs', 'Customer', 'StartedBy', 'StartedAt', 'L
 var PI_MAX_PICTURES = 3;      // per upload; the 1st picture is always the payment screenshot (the only one the AI reads)
 var PI_DELETE_MINUTES = 30;   // a chat can be deleted by the person who started it for this long, if nothing in it has been saved yet
 var PI_MSG_HEADERS = ['MsgID', 'ChatID', 'Time', 'Sender', 'Kind', 'Text', 'JOs', 'Note', 'PictureIDs', 'Status',
-  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType', 'FileHash', 'AdminComments', 'ExtraJOs'];
+  'Attempts', 'LastError', 'AIRead', 'Flags', 'Payments', 'ConfirmedBy', 'ConfirmedAt', 'DeliveryUID', 'ReviewNote', 'Customer', 'ServiceType', 'PaymentType', 'FileHash', 'AdminComments', 'ExtraJOs', 'AdminConfirmedBy', 'AdminConfirmedAt'];
 var PI_SERVICE_TYPES = ['Delivery', 'In-Shop Pickup'];   // same values delivery.html writes; chosen per upload
 // Payment type chosen on every upload. Label shown on the page -> value written to the Delivery tab (same values delivery.html uses).
 var PI_PAY_TYPES = { 'Cash': 'Cash', 'G-Cash': 'G-Cash', 'Unpaid': 'Unpaid', 'Other Online Payment': 'Other Online Banking' };
@@ -65,6 +65,8 @@ function paymentInboxPost_(e) {
     if (action === 'appAssociationsSince') return piJson_(piAppAssocSince_(p));
     if (action === 'appAssociationsFor') return piJson_(piAppAssocFor_(p));
     if (action === 'appAssociationsAck') return piJson_(piAppAssocAck_(p));
+    if (action === 'appPaymentsPending') return piJson_(piAppPaymentsPending_(p));
+    if (action === 'appAdminConfirm') return piJson_(piAppAdminConfirm_(p));
 
     var sess = piSession_(p.token);
     if (!sess) return piJson_({ result: 'auth', error: 'Session expired. Please log in again.' });
@@ -1840,7 +1842,8 @@ function piConfirm_(p, sess) {
       if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
       return { result: 'error', error: res.text };
     }
-    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
+    var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
+    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
     return { result: 'success', status: 'Saved' };
   } finally {
     PI_LOCK_HELD = false;
@@ -2516,10 +2519,53 @@ function piAssocAll_() {
     extras.forEach(function (jo) {
       out.push({ id: String(m.MsgID) + ':' + jo, uploadId: String(m.MsgID), mainJo: mainJos[0] || '', jo: jo, ref: String(pay.ref), amount: Number(pay.amount) || 0,
         paymentType: String(m.PaymentType || pay.paymentType || ''), confirmedBy: String(m.ConfirmedBy || ''), confirmedAt: at, customer: String(m.Customer || ''),
-        otherJos: extras.filter(function (x) { return x !== jo; }) });
+        otherJos: extras.filter(function (x) { return x !== jo; }),
+        adminConfirmed: !!String(m.AdminConfirmedAt || '').trim(), adminConfirmedBy: String(m.AdminConfirmedBy || ''), adminConfirmedAt: m.AdminConfirmedAt instanceof Date ? piIso_(m.AdminConfirmedAt) : String(m.AdminConfirmedAt || '') });
     });
   });
   return out;
+}
+
+/** Saved uploads for the shop app's "Needs admin confirm" list. {since?, onlyPending?} (default: last 14 days, all). */
+function piAppPaymentsPending_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var since = String(p.since || ''), only = p.onlyPending === true || String(p.onlyPending) === 'true';
+  var cutoff = since ? since : Utilities.formatDate(new Date(Date.now() - 14 * 86400000), 'Asia/Manila', "yyyy-MM-dd'T'00:00:00XXX");
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS), out = [];
+  rows.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || String(m.Status) !== 'Saved') return;
+    var at = m.ConfirmedAt instanceof Date ? piIso_(m.ConfirmedAt) : String(m.ConfirmedAt || '');
+    if (at < cutoff) return;
+    var done = !!String(m.AdminConfirmedAt || '').trim();
+    if (only && done) return;
+    var pay; try { pay = JSON.parse(m.Payments || '[]')[0] || {}; } catch (e) { pay = {}; }
+    var mainJos = piParseJos_(m.JOs);
+    out.push({ uploadId: String(m.MsgID), mainJos: mainJos, extraJos: piParseJos_(m.ExtraJOs).filter(function (x) { return piIsJo_(x) && mainJos.indexOf(x) < 0; }),
+      ref: String(pay.ref || ''), amount: Number(pay.amount) || 0, paymentType: String(m.PaymentType || pay.paymentType || ''), customer: String(m.Customer || ''),
+      staff: String(m.Sender || ''), confirmedBy: String(m.ConfirmedBy || ''), confirmedAt: at,
+      adminConfirmed: done, adminConfirmedBy: String(m.AdminConfirmedBy || ''), adminConfirmedAt: m.AdminConfirmedAt instanceof Date ? piIso_(m.AdminConfirmedAt) : String(m.AdminConfirmedAt || '') });
+  });
+  return { ok: true, payments: out, now: piNowIso_() };
+}
+
+/** The shop app's admin presses Confirm: recorded on the upload (idempotent). The admin is verified by the app's own PIN; the key proves the caller is the app. */
+function piAppAdminConfirm_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var id = String(p.uploadId || '').trim(), by = String(p.by || p.admin || '').trim().slice(0, 60);
+  if (!id) return { ok: false, error: 'Missing uploadId.' };
+  if (!by) return { ok: false, error: 'Missing admin name (by).' };
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var m = rows.rows.filter(function (r) { return String(r.MsgID) === id && r.Kind === 'upload'; })[0];
+    if (!m) return { ok: false, error: 'Upload not found.' };
+    if (String(m.Status) !== 'Saved') return { ok: false, error: 'This upload is ' + m.Status + ', not saved yet.' };
+    if (String(m.AdminConfirmedAt || '').trim()) return { ok: true, uploadId: id, already: true, adminConfirmedBy: String(m.AdminConfirmedBy || ''), adminConfirmedAt: m.AdminConfirmedAt instanceof Date ? piIso_(m.AdminConfirmedAt) : String(m.AdminConfirmedAt) };
+    var now = piNowIso_();
+    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { AdminConfirmedBy: by, AdminConfirmedAt: now });
+    piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: now, Sender: 'System', Kind: 'system', Text: 'Confirmed by ' + by + ' in the shop app.', JOs: m.JOs });
+    return { ok: true, uploadId: id, already: false, adminConfirmedBy: by, adminConfirmedAt: now };
+  } finally { lock.releaseLock(); }
 }
 
 function piAssocAckSet_() {
