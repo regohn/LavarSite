@@ -1542,7 +1542,7 @@ function piAssociatedElsewhere_(thisMsgId) {
 function piAssocBlockReason_(x, ctx) {
   var jo = String(x.jo), lo = jo.toLowerCase();
   if (x.status === 'PAID') {
-    if (ctx.portal[lo] || (x.reported && !/^[#]?\s*0?\s*$/.test(String(x.reported)))) return 'Reported in the Payments Portal';
+    if (ctx.portal[lo]) return 'Reported in the Payments Portal';   // Payments tab of LavarPaymentsFile only (col D / T), not the POS Reported column
   } else if (ctx.portal[lo]) return 'Already paid in the Payments Portal';
   if (ctx.refs[jo]) return 'Already has payment ref ' + ctx.refs[jo];
   if (x.status === 'PAID' && ctx.pics[jo]) return 'Has a delivery screenshot';
