@@ -48,6 +48,7 @@
   .thumbs img, .thumbs .pdf { width: 92px; height: 92px; object-fit: cover; border-radius: 8px; background: #dfe4ea; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--mut); cursor: zoom-in; }
   .actions { background: #fff8e1; border: 1px solid #f1d98a; border-radius: 10px; padding: 10px; margin: 8px 0; }
   .actions .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .actions .btns button:disabled { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
   .composer { background: #fff; border-top: 1px solid #d5dbe1; padding: 8px 10px; }
   .composer .files { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
   .composer .files .f { position: relative; }
@@ -254,7 +255,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-6";
+const PAGE_VERSION = "2026-12-30-7";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -774,7 +775,7 @@ function postHtml(c, pend) {
       if (m.status === "ReadyToConfirm") {
         const p = (m.payments || [])[0];
         html += `<div class="actions"><b>Confirm ${esc(cust ? cust + " · " : "")}JO ${esc(String(m.jos).replace(/,/g, ", "))}?</b>${p ? (p.noPay ? `<div>${esc(m.paymentTypeLabel || p.paymentType)}</div>` : `<div>${esc(m.paymentTypeLabel || p.paymentType)} · Ref ${esc(p.ref)} · ₱${Number(p.amount).toFixed(2)}</div>`) : ""}
-          <div class="btns"><button data-ok="${esc(m.msgId)}">Confirm</button><button class="ghost" data-no="${esc(m.msgId)}" style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
+          <div class="btns"><button data-ok="${esc(m.msgId)}"${confirming.has(m.msgId) ? " disabled" : ""}>${confirming.has(m.msgId) ? "Saving… (up to 2 min)" : "Confirm"}</button><button class="ghost" data-no="${esc(m.msgId)}"${confirming.has(m.msgId) ? " disabled" : ""} style="color:#c0392b;border-color:#c0392b">Not right</button></div></div>`;
       }
       if (m.status === "Saved" && c.chatId && (m.flags || []).some(f => f.type === "AmountMismatch" && /^OVERPAID/.test(f.text || ""))) html += assocHtml(m);
       if (!(m.pictureIds && m.pictureIds.length) && canDel) html += `<div class="thumbs"><button class="pdel" data-rm="${esc(m.msgId)}" title="Delete this upload">🗑</button></div>`;
@@ -1091,7 +1092,8 @@ async function confirmUpload(uploadId, decision, btn, note) {
   if (confirming.has(uploadId)) { toast("Still saving this one, please wait. Do not press it again.", 6000); return; }
   confirming.add(uploadId);
   const label = btn.textContent; btn.disabled = true;
-  if (decision === "confirm") { btn.textContent = "Saving… (up to 2 min)"; toast("Saving… this can take 1–2 minutes. Please do not press it again.", 8000); }
+  rerender();                      // both buttons of this upload turn gray and stay gray (also if the table is redrawn)
+  if (decision === "confirm") { toast("Saving… this can take 1–2 minutes. Please do not press it again.", 8000); }
   let r = await api("inboxConfirm", { uploadId, decision, note: note || "" }, 280000).catch(() => null);
   if (!r) {
     // no answer: the server may still be saving. Look at the upload for up to 3 minutes before saying anything.
@@ -1109,7 +1111,7 @@ async function confirmUpload(uploadId, decision, btn, note) {
   }
   confirming.delete(uploadId);
   if (r.result !== "success") toast(r.error || "Could not save.", 9000); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
-  btn.disabled = false; btn.textContent = label; reloadAll();
+  btn.disabled = false; btn.textContent = label; rerender(); reloadAll();
 }
 let editTarget = null;
 async function editCall(fields, okMsg) {
