@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-3";
+const PAGE_VERSION = "2026-12-30-4";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -840,10 +840,18 @@ function wireActions(box) {
   box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { $("joInput").value = String(b.dataset.add).replace(/,/g, " "); onJoInput(); $("joInput").focus(); $("composer").scrollIntoView({ block: "end" }); });
 }
 function rerender() { if (masterOn) renderMaster(); else renderFeed(); }
+// Opens several chats with ONE call (the backend reads the sheets once), 25 at a time.
+async function loadChats(rows) {
+  const ids = Array.from(new Set(rows.map(x => x.chatId).filter(Boolean)));
+  for (let i = 0; i < ids.length; i += 25) {
+    const r = await api("inboxFeed", { chatIds: ids.slice(i, i + 25).join(",") }).catch(() => null);
+    if (r && r.result === "success") (r.chats || []).forEach(c => { mChat[c.chatId] = c; });
+  }
+}
 async function reloadAll() {
   if (!masterOn) return loadFeed();
   await loadMaster();
-  for (const id of Array.from(mOpen)) { const x = masterRows.filter(r => r.msgId === id)[0]; if (!x || x.hist) continue; const r = await api("inboxFeed", { chatId: x.chatId }).catch(() => null); if (r && r.result === "success" && r.chats.length) mChat[x.chatId] = r.chats[0]; }
+  await loadChats(Array.from(mOpen).map(id => masterRows.filter(r => r.msgId === id)[0]).filter(x => x && !x.hist));
   renderMaster();
 }
 async function renderFeed() {
@@ -1048,9 +1056,7 @@ $("mOpenAll").onclick = async () => {
   const todo = [];
   shown.forEach(id => { mOpen.add(id); const x = masterRows.filter(r => r.msgId === id)[0]; if (x && !x.hist && !mChat[x.chatId] && todo.indexOf(x) < 0) todo.push(x); });
   renderMaster();
-  let done = 0;
-  const worker = async () => { while (todo.length) { const x = todo.shift(); const r = await api("inboxFeed", { chatId: x.chatId }).catch(() => null); if (r && r.result === "success" && r.chats.length) mChat[x.chatId] = r.chats[0]; if (++done % 5 === 0) renderMaster(); } };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await loadChats(todo);
   mOpenAllBusy = false; $("mOpenAll").textContent = "Close all transactions"; renderMaster();
 };
 $("mExpand").onclick = () => { const c = mCollapsed(); mKeys.forEach(k => c.delete(k)); localStorage.setItem("pi_mcollapsed", JSON.stringify(Array.from(c))); renderMaster(); };

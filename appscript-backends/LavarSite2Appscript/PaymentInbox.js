@@ -573,16 +573,20 @@ function piMs_(v) {
 
 /** Everything the page shows, in one call: the staff member's chats (newest activity first) with all their messages. */
 function piFeed_(p, sess) {
-  var adminOne = sess.userType === 'admin' && p.chatId ? String(p.chatId) : '';   // admin opening any one chat from the Master view
+  // admin opening one chat (chatId) or several at once (chatIds, comma separated) from the Master view
+  var adminSet = null;
+  if (sess.userType === 'admin' && (p.chatIds || p.chatId)) { adminSet = {}; String(p.chatIds || p.chatId).split(',').forEach(function (x) { x = String(x).trim(); if (x) adminSet[x] = true; }); }
   var chats = piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.filter(function (c) {
-    if (adminOne) return String(c.ChatID) === adminOne && String(c.Status) !== 'Deleted';
+    if (adminSet) return adminSet[String(c.ChatID)] === true && String(c.Status) !== 'Deleted';
     return String(c.StartedBy) === String(sess.name) && String(c.Status) !== 'Deleted';
   });
+  var mine = {}; chats.forEach(function (c) { mine[String(c.ChatID)] = true; });
   var msgs = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows;
   var byChat = {};
   msgs.forEach(function (m) {
     if (m.Status === 'Deleted') return;
     var k = String(m.ChatID);
+    if (!mine[k]) return;          // only the messages of the chats being returned are built
     (byChat[k] = byChat[k] || []).push(piMsgOut_(m));
   });
   var now = new Date().getTime();
@@ -881,6 +885,7 @@ function processInboxSafety() {
   try { piFixSameJoRejected_(true, false); } catch (e) { Logger.log('piFixSameJoRejected_ ' + e); }
   try { piBackfillConfirmer_(); } catch (e) { Logger.log('piBackfillConfirmer_ ' + e); }
   try { piRefIndexCached_(false); } catch (e) { Logger.log('raw index warm ' + e); }      // keeps the shop app's raw data check fast
+  try { piRefVerifyStore_(''); } catch (e) { Logger.log('verify warm ' + e); }          // keeps the Master view's raw data column fast
   piFlagUnconfirmed_();
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
@@ -2332,12 +2337,13 @@ function piRefVerifyOne_(idx, ref, amt, type, uploadDay) {
   return { s: 'NF' };
 }
 var PI_REF_SEVERITY = { NA: 0, OK: 1, OK6: 2, WAIT: 3, TYPO: 4, AMT: 5, NF: 6 };
-function piRefVerifyAll_(onRow, onlyWho) {
-  var idx = piRefIndex_();
+function piRefVerifyAll_(onRow, onlyWho, idxOpt, idsOnly) {
+  var idx = idxOpt || piRefIndex_();
   var tz = Session.getScriptTimeZone(), out = {}, upFull = {}, upSix = {}, upAl = {}, firstDay = '', upList = [];
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
     if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
     if (onlyWho && String(m.Sender || '') !== onlyWho) return;
+    if (idsOnly && !idsOnly[String(m.MsgID)]) return;
     var pays = []; try { pays = m.Payments ? JSON.parse(m.Payments) : []; } catch (e) { pays = []; }
     if (!pays.length) pays = [{}];
     var tm = new Date(piIso_(m.Time)), day = isNaN(tm.getTime()) ? null : new Date(tm.getFullYear(), tm.getMonth(), tm.getDate());
@@ -2354,6 +2360,7 @@ function piRefVerifyAll_(onRow, onlyWho) {
     });
     out[m.MsgID] = worst;
   });
+  if (idsOnly) return { map: out, newest: {}, missing: [] };
   var nb = {};
   Object.keys(idx.newestBy).forEach(function (k) { nb[k] = Utilities.formatDate(idx.newestBy[k], tz, 'MM/dd'); });
   // GCash report lines (last 45 days, from the first upload day on) that no upload in the chat carries
@@ -2397,10 +2404,49 @@ function piMissingNote_(o, upList, delMap, verMap) {
   }
   return 'Not uploaded on any day';
 }
+var PI_VERIFY_TTL = 1200;       // seconds the Master view's raw data check stays cached
+
+function piBigCachePut_(key, obj, ttl) {
+  var txt = JSON.stringify(obj), puts = {}, cnt = 0;
+  for (var i = 0; i < txt.length; i += 90000) { puts[key + cnt] = txt.slice(i, i + 90000); cnt++; }
+  puts[key + 'n'] = String(cnt);
+  try { CacheService.getScriptCache().putAll(puts, ttl); } catch (e) { Logger.log('big cache ' + key + ': ' + e); }
+}
+function piBigCacheGet_(key) {
+  var cache = CacheService.getScriptCache(), head = cache.get(key + 'n');
+  if (!head) return null;
+  var n = parseInt(head, 10), keys = [];
+  for (var i = 0; i < n; i++) keys.push(key + i);
+  var got = cache.getAll(keys), txt = '';
+  for (var j = 0; j < n; j++) { if (!got[key + j]) return null; txt += got[key + j]; }
+  try { return JSON.parse(txt); } catch (e) { return null; }
+}
+/** Whole check for a scope ('' = admin: every upload), stored in the cache. The 15-minute safety run refreshes the admin one. */
+function piRefVerifyStore_(who) {
+  var r = piRefVerifyAll_(null, who);
+  var v = { map: r.map, newest: r.newest, missing: r.missing, at: Date.now() };
+  piBigCachePut_('pi_vf1_' + (who || '*') + '_', v, PI_VERIFY_TTL);
+  return v;
+}
+
 function piRefVerify_(p, sess) {
   // admin: every upload; staff: only their own uploads (same rule as the rest of the page)
-  var r = piRefVerifyAll_(null, sess.userType === 'admin' ? '' : sess.name);
-  return { result: 'success', map: r.map, newest: r.newest, missing: sess.userType === 'admin' ? r.missing : [] };
+  var who = sess.userType === 'admin' ? '' : sess.name;
+  var v = String(p.fresh) === '1' ? null : piBigCacheGet_('pi_vf1_' + (who || '*') + '_');
+  if (!v) v = piRefVerifyStore_(who);
+  else {
+    // uploads that arrived after the cached check are verified now against the recent raw rows (fast), and added
+    var fresh = [];
+    piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+      if (m.Kind === 'upload' && m.Status !== 'Deleted' && (!who || String(m.Sender || '') === who) && !v.map[m.MsgID]) fresh.push(String(m.MsgID));
+    });
+    if (fresh.length) {
+      var set = {}; fresh.forEach(function (id) { set[id] = true; });
+      var add = piRefVerifyAll_(null, who, piRefIndexCached_(false), set);
+      Object.keys(add.map).forEach(function (id) { v.map[id] = add.map[id]; });
+    }
+  }
+  return { result: 'success', map: v.map, newest: v.newest, missing: sess.userType === 'admin' ? v.missing : [], cachedAt: v.at };
 }
 
 function inboxRefCheck() {
