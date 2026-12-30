@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-4";
+const PAGE_VERSION = "2026-12-30-5";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -846,6 +846,12 @@ async function loadChats(rows) {
   for (let i = 0; i < ids.length; i += 25) {
     const r = await api("inboxFeed", { chatIds: ids.slice(i, i + 25).join(",") }).catch(() => null);
     if (r && r.result === "success") (r.chats || []).forEach(c => { mChat[c.chatId] = c; });
+  }
+  // an older backend ignores chatIds and returns other chats: fetch the missing ones one by one, as before
+  for (const x of rows) {
+    if (!x.chatId || mChat[x.chatId]) continue;
+    const r = await api("inboxFeed", { chatId: x.chatId }).catch(() => null);
+    if (r && r.result === "success" && r.chats.length) mChat[x.chatId] = r.chats[0];
   }
 }
 async function reloadAll() {
