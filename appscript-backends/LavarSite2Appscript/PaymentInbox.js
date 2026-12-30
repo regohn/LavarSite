@@ -61,6 +61,10 @@ function paymentInboxPost_(e) {
     if (action === 'appReadPayment') return piJson_(piAppAliases_(piAppReadPayment_(p)));
     if (action === 'appSavePayment') return piJson_(piAppAliases_(piAppReadPayment_(p, true)));
     if (action === 'appDeliveryFor') return piJson_(piAppDeliveryFor_(p));
+    if (action === 'appPushJos') return piJson_(piAppPushJos_(p));
+    if (action === 'appAssociationsSince') return piJson_(piAppAssocSince_(p));
+    if (action === 'appAssociationsFor') return piJson_(piAppAssocFor_(p));
+    if (action === 'appAssociationsAck') return piJson_(piAppAssocAck_(p));
 
     var sess = piSession_(p.token);
     if (!sess) return piJson_({ result: 'auth', error: 'Session expired. Please log in again.' });
@@ -287,15 +291,19 @@ function piReadAll_(name, headers) {
   return { sheet: sh, rows: rows };
 }
 
+/** A list of numbers such as "50140,31606,31380": Sheets would read it as ONE number (thousands separators) and lose the digits. Such cells are stored as text. */
+function piIsNumList_(v) { return typeof v === 'string' && /^[0-9]+(\s*,\s*[0-9]+)+$/.test(v); }
+
 function piWriteRow_(sh, headers, rowNum, obj) {
   var arr = headers.map(function (h) { return obj[h] === undefined ? '' : obj[h]; });
+  arr.forEach(function (v, i) { if (piIsNumList_(v)) sh.getRange(rowNum, i + 1).setNumberFormat('@'); });
   sh.getRange(rowNum, 1, 1, headers.length).setValues([arr]);
 }
 
 function piUpdateCells_(sh, headers, rowNum, patch) {
   for (var k in patch) {
     var idx = headers.indexOf(k);
-    if (idx > -1) sh.getRange(rowNum, idx + 1).setValue(patch[k]);
+    if (idx > -1) { var cell = sh.getRange(rowNum, idx + 1); if (piIsNumList_(patch[k])) cell.setNumberFormat('@'); cell.setValue(patch[k]); }
   }
 }
 
@@ -323,6 +331,21 @@ function piNowIso_() { return Utilities.formatDate(new Date(), 'Asia/Manila', "y
 
 /** A real JO number: 4-7 digits, no leading zero (rules out stray cells like 5, 44 or a 13-digit payment ref). */
 function piIsJo_(t) { return /^[1-9][0-9]{3,6}$/.test(String(t)); }
+
+/** An ExtraJOs cell that Sheets turned into a number (e.g. 5.0140316063138e+44) lost its digits: restore the list from the chat's last "associated JO ..." system line. */
+function piHealExtraJos_(sh, m) {
+  var v = m.ExtraJOs;
+  if (!(typeof v === 'number' || /^[0-9.]+e\+[0-9]+$/i.test(String(v || '').trim()))) return;
+  var list = '';
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (r) {
+    if (String(r.ChatID) !== String(m.ChatID) || r.Kind !== 'system') return;
+    var mt = String(r.Text || '').match(/associated JO ([0-9, ]+?) with this payment/);
+    if (mt) list = piParseJos_(mt[1]).join(',');
+  });
+  piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { ExtraJOs: list });
+  m.ExtraJOs = list;
+  Logger.log('piHealExtraJos_ ' + m.MsgID + ' -> ' + list);
+}
 
 function piParseJos_(s) {
   var seen = {}, out = [];
@@ -1050,6 +1073,7 @@ function piProcessOne_(sh, m) {
   piUpdateCells_(sh, PI_MSG_HEADERS, m._row, { Status: 'Reading', Attempts: attempts });
   m.Attempts = attempts;
 
+  piHealExtraJos_(sh, m);
   var jos = piParseJos_(m.JOs);
   var ids = String(m.PictureIDs).split(',').filter(String).slice(0, 1);   // only the 1st picture is the payment screenshot
 
@@ -1439,6 +1463,9 @@ function piUnpaidInPosFor_(nameSet) {
  * paidMonths months. matchFn(row) picks the rows. Rows: {jo, customer, total, date, status 'UNPAID'|'PAID', paidDate, reported, ts, paidTs}.
  */
 function piPosRows_(matchFn, paidMonths, limit) {
+  var app = piAppJoRows_(matchFn, paidMonths, limit);
+  if (app) return app;
+  PI_JO_SOURCE = { src: 'pos', at: '' };
   var sh = SpreadsheetApp.openById(PI_POS_RAW_ID).getSheetByName('Unreported');
   var last = sh.getLastRow(), out = [];
   if (last < 2) return out;
@@ -1629,8 +1656,9 @@ function piAssocPreList_(p, sess) {
   if (t.error) return { result: 'error', error: t.error };
   var own = piParseJos_(t.m.JOs), joTotal = 0;
   own.forEach(function (jo) { var b = piJoBasic_(jo); if (b) joTotal += b.amount || 0; });
+  var items = piAssocPreCandidates_(t, p.q);
   return { result: 'success', ref: t.pay.ref, scanned: t.pay.amount, joAmount: joTotal, customer: t.customer,
-    picked: piParseJos_(t.m.ExtraJOs), items: piAssocPreCandidates_(t, p.q) };
+    picked: piParseJos_(t.m.ExtraJOs), items: items, dataSource: PI_JO_SOURCE.src, dataAt: PI_JO_SOURCE.at };
 }
 
 /** Saves the ticked JOs on the upload (attached when it is confirmed) and reads/checks the upload again. */
@@ -1731,8 +1759,10 @@ function piAssociate_(ref, jo) {
 function piSave_(sh, m, who, viaReview) {
   var payments = JSON.parse(m.Payments || '[]');
   var flags = JSON.parse(m.Flags || '[]');
+  piHealExtraJos_(sh, m);                          // a list Sheets turned into a number is restored before anything is attached
   var jos = piParseJos_(m.JOs);
   if (!payments.length) return { ok: false, text: 'Nothing to save.' };
+  var saveStart = Date.now();
 
   // last duplicate check right before saving (skipped for an approved review)
   if (!viaReview && !payments[0].noPay && !PI_APP_CALL) {      // the shop app call just checked the ref seconds ago
@@ -1765,12 +1795,21 @@ function piSave_(sh, m, who, viaReview) {
     lines.push('JO ' + primary + ' · ' + pay.ref + ' · ' + piPeso_(pay.amount) + ' (' + r.mode + ')');
   });
   var portalPaidNow = null;
-  var attachList = jos.slice(1).concat(piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); }));
+  // JOs of the same delivery (typed together): their Delivery row gets the ref, as before.
+  var attachList = jos.slice(1);
   for (var j = 0; j < attachList.length; j++) {
+    if (Date.now() - saveStart > 170000) { problems.push('JO ' + attachList[j] + ': not attached yet (time limit)'); continue; }
     if (portalPaidNow === null) portalPaidNow = piPortalPaidSet_();
-    if (portalPaidNow[String(attachList[j]).toLowerCase()] && piParseJos_(m.ExtraJOs).indexOf(attachList[j]) > -1) { problems.push('JO ' + attachList[j] + ': already paid in the Payments Portal, not attached'); continue; }
     var err = piAssociate_(payments[0].ref, attachList[j]);
     if (err) problems.push(err); else lines.push('JO ' + attachList[j] + ' · ref ' + payments[0].ref + ' attached');
+  }
+  // JOs chosen in the Associate window: not written to the Delivery tab. The shop app reads them (appAssociationsSince / appAssociationsFor).
+  var assoc = piParseJos_(m.ExtraJOs).filter(function (x) { return jos.indexOf(x) < 0 && piIsJo_(x); });
+  if (assoc.length) {
+    if (portalPaidNow === null) portalPaidNow = piPortalPaidSet_();
+    var okA = assoc.filter(function (x) { return !portalPaidNow[String(x).toLowerCase()]; });
+    assoc.filter(function (x) { return okA.indexOf(x) < 0; }).forEach(function (x) { problems.push('JO ' + x + ': already paid in the Payments Portal, not associated'); });
+    if (okA.length) lines.push('Associated JOs (' + okA.length + '): ' + okA.join(', ') + ' · ref ' + payments[0].ref + ' · for the shop app');
   }
   return { ok: true, uid: uids.join(','), text: 'Saved.\n' + lines.join('\n') + (problems.length ? '\n\n⚠ Could not attach: ' + problems.join('; ') : '') };
 }
@@ -2380,6 +2419,150 @@ function inboxRefCheck() {
   return tally;
 }
 
+
+// ------------------------------------------------------------------
+//  Shop app J.O. data (pushed by the app) and associations (read by the app)
+//    appPushJos {key, jos:[{jo,customer,total,date,status,paidDate}], full:true|false}
+//    appAssociationsSince {key, since?, pending?}  appAssociationsFor {key, jo}  appAssociationsAck {key, ids[]}
+//  An association is recorded on the Saved upload itself (ExtraJOs), so nothing else is stored except the app's acknowledgements.
+// ------------------------------------------------------------------
+var PI_TAB_APPJOS = 'AppJos';
+var PI_APPJOS_HEADERS = ['JO', 'Customer', 'Total', 'Date', 'Status', 'PaidDate', 'UpdatedAt'];
+var PI_TAB_APPACK = 'AppAssocAck';
+var PI_APPACK_HEADERS = ['AssocID', 'AckedAt'];
+var PI_APPJOS_FRESH_MS = 24 * 3600 * 1000;      // the pushed list is used for the Associate window while it is at most a day old
+var PI_JO_SOURCE = { src: 'pos', at: '' };      // where the last candidate list came from (shown in the window)
+
+function piAppJosSheet_() {
+  var sh = piSheet_(PI_TAB_APPJOS, PI_APPJOS_HEADERS);
+  sh.getRange('A:A').setNumberFormat('@'); sh.getRange('D:D').setNumberFormat('@'); sh.getRange('F:F').setNumberFormat('@');
+  return sh;
+}
+
+function piAppPushJos_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var list = p.jos;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch (e) { return { ok: false, error: 'jos is not valid JSON.' }; } }
+  if (!Array.isArray(list)) return { ok: false, error: 'Missing jos list.' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var sh = piAppJosSheet_();
+    var full = p.full === true || String(p.full) === 'true';
+    var map = {}, order = [];
+    if (!full && sh.getLastRow() >= 2) {
+      sh.getRange(2, 1, sh.getLastRow() - 1, PI_APPJOS_HEADERS.length).getValues().forEach(function (r) {
+        var jo = String(r[0]).trim(); if (!jo) return;
+        map[jo] = r.map(function (v) { return v == null ? '' : v; }); order.push(jo);
+      });
+    }
+    var now = piNowIso_(), n = 0, bad = 0;
+    list.forEach(function (x) {
+      var jo = String(x.jo == null ? (x.jor == null ? '' : x.jor) : x.jo).trim().replace(/^#/, '');
+      if (!piIsJo_(jo)) { bad++; return; }
+      var st = /^\[?\s*unpaid\s*\]?$/i.test(String(x.status || '')) || String(x.status || '').toUpperCase() === 'UNPAID' ? 'UNPAID' : 'PAID';
+      if (!map[jo]) order.push(jo);
+      map[jo] = [jo, String(x.customer || '').trim(), parseFloat(String(x.total == null ? x.totalAmount : x.total).replace(/[^0-9.\-]/g, '')) || 0,
+        String(x.date || ''), st, String(x.paidDate || ''), now];
+      n++;
+    });
+    var rows = order.map(function (jo) { return map[jo]; });
+    if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, PI_APPJOS_HEADERS.length).clearContent();
+    if (rows.length) {
+      if (sh.getMaxRows() < rows.length + 1) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows());
+      sh.getRange(2, 1, rows.length, PI_APPJOS_HEADERS.length).setValues(rows);
+    }
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty('APPJOS_AT', now);
+    if (full) props.setProperty('APPJOS_FULL_AT', now);
+    return { ok: true, received: list.length, stored: n, rejected: bad, total: rows.length, full: full, at: now };
+  } finally { lock.releaseLock(); }
+}
+
+/** Candidate rows (same shape as the POS ones) from the app's pushed J.O. list, or null when there is none or it is older than a day. */
+function piAppJoRows_(matchFn, paidMonths, limit) {
+  var at = PropertiesService.getScriptProperties().getProperty('APPJOS_AT');
+  if (!at || Date.now() - new Date(at).getTime() > PI_APPJOS_FRESH_MS) return null;
+  var sh = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('key')).getSheetByName(PI_TAB_APPJOS);
+  if (!sh || sh.getLastRow() < 2) return null;
+  var cutoff = 0;
+  if (paidMonths > 0) { var c = new Date(); c.setMonth(c.getMonth() - paidMonths); cutoff = c.getTime(); }
+  var out = [];
+  sh.getRange(2, 1, sh.getLastRow() - 1, PI_APPJOS_HEADERS.length).getValues().forEach(function (r) {
+    var jo = String(r[0]).trim(); if (!jo) return;
+    var unpaid = String(r[4]) === 'UNPAID';
+    var paidTs = Date.parse(String(r[5])) || 0;
+    if (!unpaid && !(cutoff && paidTs >= cutoff)) return;
+    var ts = Date.parse(String(r[3])) || 0;
+    var row = { jo: jo, customer: String(r[1] || '').trim(), total: Number(r[2]) || 0, date: String(r[3] || ''), ts: ts,
+      status: unpaid ? 'UNPAID' : 'PAID', paidTs: paidTs, paidDate: paidTs ? Utilities.formatDate(new Date(paidTs), 'Asia/Manila', 'yyyy-MM-dd') : String(r[5] || ''), reported: '' };
+    if (matchFn(row)) out.push(row);
+  });
+  out.sort(function (a, b) { return a.status !== b.status ? (a.status === 'UNPAID' ? -1 : 1) : (a.status === 'UNPAID' ? b.ts - a.ts : b.paidTs - a.paidTs); });
+  PI_JO_SOURCE = { src: 'app', at: at };
+  return limit ? out.slice(0, limit) : out;
+}
+
+/** Associations derived from the Saved uploads: [{id, uploadId, mainJo, jo, ref, amount, paymentType, confirmedBy, confirmedAt, otherJos}] */
+function piAssocAll_() {
+  var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS), out = [];
+  rows.rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || String(m.Status) !== 'Saved' || !String(m.ExtraJOs || '').trim()) return;
+    piHealExtraJos_(rows.sheet, m);
+    var pay; try { pay = JSON.parse(m.Payments || '[]')[0]; } catch (e) { pay = null; }
+    if (!pay || !pay.ref) return;
+    var mainJos = piParseJos_(m.JOs), extras = piParseJos_(m.ExtraJOs).filter(function (x) { return piIsJo_(x) && mainJos.indexOf(x) < 0; });
+    var at = m.ConfirmedAt instanceof Date ? piIso_(m.ConfirmedAt) : String(m.ConfirmedAt || '');
+    extras.forEach(function (jo) {
+      out.push({ id: String(m.MsgID) + ':' + jo, uploadId: String(m.MsgID), mainJo: mainJos[0] || '', jo: jo, ref: String(pay.ref), amount: Number(pay.amount) || 0,
+        paymentType: String(m.PaymentType || pay.paymentType || ''), confirmedBy: String(m.ConfirmedBy || ''), confirmedAt: at, customer: String(m.Customer || ''),
+        otherJos: extras.filter(function (x) { return x !== jo; }) });
+    });
+  });
+  return out;
+}
+
+function piAssocAckSet_() {
+  var set = {}, sh = piSs_().getSheetByName(PI_TAB_APPACK);
+  if (sh && sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) { if (r[0]) set[String(r[0])] = true; });
+  return set;
+}
+
+function piAppAssocSince_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var since = String(p.since || ''), pending = p.pending === true || String(p.pending) === 'true';
+  var acked = piAssocAckSet_();
+  var list = piAssocAll_().filter(function (a) {
+    if (pending && acked[a.id]) return false;
+    return !since || a.confirmedAt > since;
+  }).map(function (a) { a.acked = !!acked[a.id]; return a; });
+  return { ok: true, associations: list, now: piNowIso_() };
+}
+
+function piAppAssocFor_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var jo = String(piParseJos_(p.jo)[0] || '');
+  if (!jo) return { ok: false, error: 'Missing JO.' };
+  var all = piAssocAll_();
+  var covered = all.filter(function (a) { return a.jo === jo; })[0] || null;
+  var covers = all.filter(function (a) { return a.mainJo === jo; }).map(function (a) { return a.jo; });
+  return { ok: true, jo: jo, covered: !!covered, coveredBy: covered, covers: covers };
+}
+
+function piAppAssocAck_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var ids = p.ids;
+  if (typeof ids === 'string') { try { ids = JSON.parse(ids); } catch (e) { ids = String(ids).split(','); } }
+  if (!Array.isArray(ids)) return { ok: false, error: 'Missing ids.' };
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var sh = piSheet_(PI_TAB_APPACK, PI_APPACK_HEADERS); sh.getRange('A:A').setNumberFormat('@');
+    var have = piAssocAckSet_(), now = piNowIso_(), add = [];
+    ids.forEach(function (i) { i = String(i).trim(); if (i && !have[i]) { have[i] = true; add.push([i, now]); } });
+    if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, 2).setValues(add);
+    return { ok: true, acked: add.length };
+  } finally { lock.releaseLock(); }
+}
 
 // ------------------------------------------------------------------
 //  Shop app (key, no staff session): appReadPayment + appDeliveryFor

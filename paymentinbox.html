@@ -254,7 +254,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-30-1";
+const PAGE_VERSION = "2026-12-30-2";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -647,7 +647,7 @@ function apmRender(full) {
   $("apmInfo").textContent = ""; $("apmInfo").innerHTML = apmTotals();
   const items = apm.data ? apm.data.items : [];
   const paidN = items.filter(i => i.status === "PAID").length;
-  $("apmCount").textContent = apm.loading ? "Searching..." : (items.length ? (items.length - paidN) + " UNPAID in POS + " + paidN + " paid in the last 12 months" : "");
+  $("apmCount").textContent = apm.loading ? "Searching..." : (items.length ? (items.length - paidN) + " UNPAID in POS + " + paidN + " paid in the last 12 months" : "") + (apm.data && apm.data.dataSource === "app" && apm.data.dataAt ? " · J.O. data from the shop app, updated " + new Date(apm.data.dataAt).toLocaleString("en-PH", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit", month: "short", day: "numeric" }) : (apm.data && apm.data.dataSource === "pos" ? " · J.O. data from the POS sheet (shop app list not recent)" : ""));
   $("apmBody").innerHTML = apmRows();
   $("apmSave").disabled = !!apm.saving; $("apmSave").textContent = apm.saving ? "Saving…" : "Save and check again";
 }
