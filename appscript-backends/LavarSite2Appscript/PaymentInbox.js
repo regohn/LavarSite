@@ -887,6 +887,7 @@ function processInboxSafety() {
   try { piRefIndexCached_(false); } catch (e) { Logger.log('raw index warm ' + e); }      // keeps the shop app's raw data check fast
   try { piRefVerifyStore_(''); } catch (e) { Logger.log('verify warm ' + e); }          // keeps the Master view's raw data column fast
   piFlagUnconfirmed_();
+  try { if (piReadSaveQueue_().length) piScheduleSaves_(5); } catch (e) { Logger.log('save queue ' + e); }      // a Confirm whose Delivery write never ran
   var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
   var waiting = false;
   var now = new Date().getTime();
@@ -1930,31 +1931,111 @@ function piConfirm_(p, sess) {
       return { result: 'success', status: 'NeedsReview' };
     }
 
-    var confirmStart = confirmT0;
-    // "Saving" is set on the server first, so the Confirm button cannot come back (for anyone, on any page) while the write runs.
-    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saving' });
-    try { CacheService.getScriptCache().put('pi_saving_' + m.MsgID, '1', 600); } catch (ec) { /* the safety job resets by age */ }
-    var res;
-    try { res = piSave_(rows.sheet, m, sess.name, false); }
-    catch (saveErr) { piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'ReadyToConfirm' }); throw saveErr; }
-    var tmText = '';
-    PI_TIMES.save_total = Date.now() - confirmStart - (PI_TIMES.lock_wait || 0) - (PI_TIMES.read_messages || 0);
-    try { tmText = '\n(Confirm took ' + Math.round((Date.now() - confirmStart) / 1000) + ' s' + Object.keys(PI_TIMES).map(function (k) { return ', ' + k + ' ' + Math.round(PI_TIMES[k] / 1000) + ' s'; }).join('') + ')'; } catch (te) { tmText = ''; }
-    if (!res.ok) {
-      if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
-      else piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'ReadyToConfirm' });
-      return { result: 'error', error: res.text };
+    // The slow part is the write to the Delivery tab (Google Sheets recalculates the tabs that read it, up to a minute).
+    // So: check everything that can be checked fast, mark the upload Saved at once, and write the Delivery row in the background.
+    var pre = piPreSaveCheck_(m);
+    if (pre) {
+      if (pre.review) piFinish_(rows.sheet, m, 'Rejected', pre.text, {});
+      return { result: 'error', error: pre.text };
     }
     var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
-    var tFin = Date.now();
-    piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.' + tmText, { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
-    try { Logger.log('Confirm finish step ' + Math.round((Date.now() - tFin) / 1000) + ' s, total ' + Math.round((Date.now() - confirmStart) / 1000) + ' s'); } catch (el) { /* log only */ }
+    var sumLines = [];
+    try {
+      var pays = JSON.parse(m.Payments || '[]'), josNow = piParseJos_(m.JOs);
+      pays.forEach(function (pay) {
+        sumLines.push('JO ' + josNow[0] + ' \u00b7 ' + (pay.noPay ? piPayLabel_(pay.paymentType) : pay.ref + ' \u00b7 ' + piPeso_(pay.amount)));
+      });
+    } catch (es) { sumLines = []; }
+    piQueueSave_({ id: String(m.MsgID), who: sess.name, at: Date.now() });
+    piFinish_(rows.sheet, m, 'Saved', 'Saved.\n' + sumLines.join('\n') + '\nConfirmed by ' + sess.name + onBehalf + '.\nThe Delivery row is being written, this can take up to a minute. A message appears here when it is done.',
+      { ConfirmedBy: sess.name, ConfirmedAt: now });
     return { result: 'success', status: 'Saved' };
   } finally {
     PI_LOCK_HELD = false;
     lock.releaseLock();
   }
 }
+
+// ------------------------------------------------------------------
+//  Background Delivery write (Confirm answers at once, the row is written right after)
+// ------------------------------------------------------------------
+var PI_SAVE_QUEUE_KEY = 'pi_save_queue';
+
+/** The fast checks of piSave_ (nothing to save, ref already used). Returns null when all is fine. */
+function piPreSaveCheck_(m) {
+  var payments = JSON.parse(m.Payments || '[]');
+  if (!payments.length) return { text: 'Nothing to save.' };
+  if (payments[0].noPay || PI_APP_CALL) return null;
+  var jos = piParseJos_(m.JOs);
+  for (var i = 0; i < payments.length; i++) {
+    var dup = piDupCheckFast_(payments[i].ref, jos);
+    if (dup) return { text: 'Ref ' + payments[i].ref + ' was just used on JO ' + dup.jor + '. Upload not allowed. Nothing was saved.', review: true };
+  }
+  return null;
+}
+
+function piReadSaveQueue_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(PI_SAVE_QUEUE_KEY) || '[]'); } catch (e) { return []; }
+}
+function piWriteSaveQueue_(q) {
+  PropertiesService.getScriptProperties().setProperty(PI_SAVE_QUEUE_KEY, JSON.stringify(q));
+}
+
+/** Adds a save job (called with the script lock held) and makes sure a run is scheduled. */
+function piQueueSave_(job) {
+  var q = piReadSaveQueue_().filter(function (j) { return j.id !== job.id; });
+  q.push(job);
+  piWriteSaveQueue_(q);
+  piScheduleSaves_(2);
+}
+
+function piScheduleSaves_(seconds) {
+  var pending = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'piRunQueuedSaves'; });
+  if (!pending) ScriptApp.newTrigger('piRunQueuedSaves').timeBased().after(seconds * 1000).create();
+}
+
+function piClearSaveTriggers_() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'piRunQueuedSaves') ScriptApp.deleteTrigger(t);
+  });
+}
+
+/** Trigger handler: writes the Delivery rows of the Confirms that are waiting, one at a time. */
+function piRunQueuedSaves() {
+  piClearSaveTriggers_();
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(30000); } catch (e) { piScheduleSaves_(10); return; }     // busy: try again soon
+  PI_LOCK_HELD = true;
+  try {
+    for (var guard = 0; guard < 5; guard++) {
+      var q = piReadSaveQueue_();
+      if (!q.length) break;
+      var job = q[0];
+      PI_TIMES = {};
+      var t0 = Date.now();
+      var res;
+      var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+      var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(job.id); })[0];
+      if (m && String(m.Status) === 'Saved' && !String(m.DeliveryUID || '')) {
+        try { res = piSave_(rows.sheet, m, job.who, false); }
+        catch (err) { res = { ok: false, text: 'Error: ' + (err && err.message ? err.message : err) }; }
+        var secs = Math.round((Date.now() - t0) / 1000);
+        var tm = '\n(Delivery write took ' + secs + ' s' + Object.keys(PI_TIMES).map(function (k) { return ', ' + k + ' ' + Math.round(PI_TIMES[k] / 1000) + ' s'; }).join('') + ')';
+        if (res.ok) {
+          piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { DeliveryUID: res.uid });
+          piAppendMsg_({ MsgID: piNewId_('S'), ChatID: m.ChatID, Time: piNowIso_(), Sender: 'System', Kind: 'system', Text: res.text.replace(/^Saved\./, 'Delivery tab updated.') + tm, JOs: m.JOs, Status: 'Saved' });
+        } else {
+          piFinish_(rows.sheet, m, res.review ? 'Rejected' : 'ReadyToConfirm', 'The Delivery row was not written. ' + res.text + (res.review ? '' : '\nPlease press Confirm again.'), { ConfirmedBy: '', ConfirmedAt: '' });
+        }
+      }
+      piWriteSaveQueue_(piReadSaveQueue_().filter(function (j) { return j.id !== job.id; }));
+    }
+  } finally {
+    PI_LOCK_HELD = false;
+    lock.releaseLock();
+  }
+}
+
 
 var PI_PORTAL_FILE_ID = '1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8';   // LavarPaymentsFile (Payments Portal data)
 
