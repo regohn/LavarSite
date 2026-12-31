@@ -230,6 +230,7 @@ function piSbRun_() {
     piSbReportFailed_(rows, String(e2 && e2.message ? e2.message : e2));
     return;
   }
+  try { piTime_('ds_sync', function () { dsSyncRows(res.results.map(function (x) { return x.row; }).filter(Boolean)); }); } catch (eDs) { Logger.log('dsSync ' + eDs); }   // side-by-side copy in public.deliveries, never blocks
   var now = new Date().toISOString();
   res.results.forEach(function (x) { piSbPatch_('uid=eq.' + piSbEnc_(x.uid), { status: 'copied', copied_at: now, sheet_row: x.row || null, delivery_uid: x.deliveryUid || null }); });
   piSbFinishChats_(res, runStart);

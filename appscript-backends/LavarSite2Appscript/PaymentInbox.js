@@ -1447,6 +1447,7 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     }
     var uidIdx = col('uniqueid');
     uid = uidIdx > -1 ? sh.getRange(row, uidIdx + 1).getValue() : '';
+    try { dsSyncRows([row]); } catch (eDs) { /* side-by-side copy never blocks a save */ }
     return { uid: String(uid), mode: 'updated row ' + row + (queue.length ? ' (' + queue.length + ' picture(s) did not fit, see PaymentInbox tab)' : '') };
   }
 
@@ -1480,6 +1481,7 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     }
   });
   PI_TIMES.w_formulas = (PI_TIMES.w_formulas || 0) + (Date.now() - tFormulas);
+  try { dsSyncRows([dest]); } catch (eDs) { /* side-by-side copy never blocks a save */ }
   return { uid: uid, mode: 'new row ' + dest };
 }
 
@@ -1854,6 +1856,7 @@ function piAttachRefs_(ref, jos) {
       var cell = sh.getRange(row + 2, g + 1);
       cell.setNumberFormat('@');
       cell.setValue(ref);
+      try { dsSyncRows([row + 2]); } catch (eDs) { /* side-by-side copy never blocks a save */ }
     });
   } catch (e) { problems.push('could not attach: ' + e); }
   return problems;
@@ -2117,16 +2120,17 @@ function piUndoConfirm_(p, sess) {
     var jos = piParseJos_(m.JOs);
     var last = d.sheet.getLastRow();
     var ids = d.sheet.getRange(2, uidIdx + 1, Math.max(last - 1, 1), 1).getValues();
-    var found = [];
+    var found = [], foundUids = [];
     uids.forEach(function (u) {
       var row = -1;
       for (var k = ids.length - 1; k >= 0; k--) if (String(ids[k][0]).trim() === u) { row = k + 2; break; }
       if (row < 0) { missing.push(u); return; }
       var jor = String(d.sheet.getRange(row, jorIdx + 1).getValue()).replace(/^#/, '').replace(/\.0$/, '').trim();
       if (jos.indexOf(jor) < 0) { missing.push(u + ' (JO ' + jor + ' does not match)'); return; }
-      found.push(row);
+      found.push(row); foundUids.push(u);
     });
     found.sort(function (a, b) { return b - a; }).forEach(function (row) { d.sheet.deleteRow(row); deleted.push(row); });
+    try { dsDeleteUids(foundUids); } catch (eDs) { /* side-by-side copy never blocks an undo */ }
   } catch (e) {
     piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });
     return { result: 'error', error: 'Could not delete the Delivery row: ' + (e && e.message ? e.message : e) };

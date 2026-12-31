@@ -188,6 +188,8 @@ function doPost(e) {
     }
     // Created Date (Q), POS Amount (R) and POS Name (S) are plain values now (written above), no formula is copied down.
 
+    try { dsSyncRows([destinationRow]); } catch (eDs) { /* side-by-side copy in public.deliveries never blocks a save */ }
+
     // Return UID for tracking
     let returnedUID = "unknown";
     if (uidColIndex > -1) {
