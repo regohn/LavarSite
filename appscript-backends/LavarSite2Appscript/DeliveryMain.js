@@ -544,3 +544,69 @@ function dmIdFixPlan() {
   Logger.log(lines.join('\n'));
   return plan;
 }
+
+// ------------------------------------------------------------------
+//  ID fix APPLY (run by hand, once, after Willmar's OK on the dmIdFixPlan list). Supabase first, then the tab.
+//  Safe to run again: rows that already have their new id are no longer in the plan.
+// ------------------------------------------------------------------
+function dmIdFixApply() {
+  if (PropertiesService.getScriptProperties().getProperty('dm_on') === '1') throw new Error('The switch is already on; ids are fixed before it.');
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var plan = dmIdFixPlan();
+    if (!plan.length) { Logger.log('Nothing to fix.'); return 0; }
+    var d = piDeliverySheet_(), sh = d.sheet, h = dsHeader_(d), ui = d.norm.indexOf('uniqueid');
+    var recs = plan.map(function (p) {
+      var rec = dsMapRow_(sh.getRange(p.row, 1, 1, d.headers.length).getValues()[0], h);
+      if (!rec) throw new Error('Row ' + p.row + ' could not be read.');
+      rec.unique_id = p.fresh; rec.legacy_row_key = p.fresh;
+      return rec;
+    });
+    dsUpsert_(recs);                                                              // Supabase first
+    plan.forEach(function (p) { var c = sh.getRange(p.row, ui + 1); c.setNumberFormat('@'); c.setValue(p.fresh); });
+    SpreadsheetApp.flush();
+    Logger.log('ID fix applied: ' + plan.length + ' rows now have their own id and are in Supabase.');
+    return plan.length;
+  } finally { lock.releaseLock(); }
+}
+
+// ------------------------------------------------------------------
+//  GO LIVE. One run: checks everything is ready, installs the timer, locks the tab, then sets dm_on = 1. Refuses (and says why) otherwise.
+//  Back out: dmGoOff().
+// ------------------------------------------------------------------
+function dmGoLive() {
+  var P = PropertiesService.getScriptProperties(), problems = [];
+  if (!(P.getProperty('SUPABASE_URL') && P.getProperty('SUPABASE_SERVICE_KEY'))) problems.push('SUPABASE_URL / SUPABASE_SERVICE_KEY are not set.');
+  if (!problems.length) {
+    var plan = dmIdFixPlan(); if (plan.length) problems.push(plan.length + ' Delivery rows still need an id: run dmIdFixApply() first.');
+    var st = dmStatus();
+    if (st.pending !== 0) problems.push('Rows are still waiting between Supabase and the tab: ' + st.pending);
+    if (st.waitingForSupabase) problems.push('Saves are waiting in dm_retry.');
+    if (st.oldQueueWaiting !== 0) problems.push('The old save queue (delivery_chat_saves) still has rows waiting: ' + st.oldQueueWaiting);
+    var c = dsCompareNow_();
+    if (c && (c.missing || c.extra || c.different)) problems.push('The tab and Supabase differ (missing ' + c.missing + ', extra ' + c.extra + ', different ' + c.different + '). Nothing was switched.');
+  }
+  if (problems.length) { Logger.log('NOT SWITCHED ON:\n- ' + problems.join('\n- ')); return false; }
+  dmSetup();
+  dmProtectTab();
+  P.setProperty('dm_on', '1');
+  P.setProperty('dm_pending', '1');
+  Logger.log('SWITCHED ON. Supabase is the main record. The Delivery tab is protected and is filled from Supabase about every 2 minutes. Back out: dmGoOff().');
+  return true;
+}
+
+/** Back out. Waits for nothing to be pending, unprotects the tab, switches off. */
+function dmGoOff() {
+  var st = dmStatus();
+  if (st.pending !== 0) { Logger.log('Wait: ' + st.pending + ' rows are still being copied to the tab. Run dmGoOff() again in a few minutes.'); return false; }
+  dmUnprotectTab();
+  PropertiesService.getScriptProperties().setProperty('dm_on', '0');
+  Logger.log('SWITCHED OFF. Delivery Chat writes the tab directly again.');
+  return true;
+}
+
+/** Compares the tab with Supabase right now (read only). Returns counts. */
+function dsCompareNow_() {
+  var cmp = dsCompare_(dsReadSheet_(), dsReadSb_());
+  return { missing: cmp.missing.length, extra: cmp.extra.length, different: cmp.different.length };
+}
