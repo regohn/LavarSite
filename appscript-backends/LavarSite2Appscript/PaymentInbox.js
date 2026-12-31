@@ -1359,7 +1359,7 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   var d = piDeliverySheet_();
   var sh = d.sheet, norm = d.norm;
   var col = function (name) { return norm.indexOf(name); };
-  var row = piFindDeliveryRow_(d, jo);
+  var row = piTime_('w_findrow', function () { return piFindDeliveryRow_(d, jo); });
   var refIdx = col('gcashinfo');
   var uid;
 
@@ -1415,11 +1415,12 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   };
   for (var key in values) base[key] = values[key];
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
-  var dest = sh.getLastRow() + 1;
+  var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
   if (refIdx > -1) sh.getRange(dest, refIdx + 1).setNumberFormat('@');
-  sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]);
+  piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); SpreadsheetApp.flush(); });
 
   var dnr = col('deliverednorequest');
+  var tFormulas = Date.now();
   if (dnr > -1) sh.getRange(dest, dnr + 1).setFormula('=IF(K' + dest + '="Delivery",IF(COUNTIFS(PickupReq!N:N,A' + dest + ')=0,"no request",""),"")');
   ['createddate', 'posamount'].forEach(function (name) {
     var ci = col(name);
@@ -1431,6 +1432,8 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
       }
     }
   });
+  SpreadsheetApp.flush();
+  PI_TIMES.w_formulas = (PI_TIMES.w_formulas || 0) + (Date.now() - tFormulas);
   return { uid: uid, mode: 'new row ' + dest };
 }
 
@@ -1880,11 +1883,13 @@ function piSave_(sh, m, who, viaReview) {
 //  Confirm / not right (staff) and review decisions (the admin)
 // ------------------------------------------------------------------
 function piConfirm_(p, sess) {
+  PI_TIMES = {};
+  var confirmT0 = Date.now();
   var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  piTime_('lock_wait', function () { lock.waitLock(30000); });
   PI_LOCK_HELD = true;
   try {
-    var rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    var rows = piTime_('read_messages', function () { return piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS); });
     var m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId); })[0];
     if (!m || m.Kind !== 'upload') return { result: 'error', error: 'Upload not found.' };
     if (m.Status !== 'ReadyToConfirm') return { result: 'error', error: 'This upload is already ' + m.Status + '.' };
@@ -1897,10 +1902,10 @@ function piConfirm_(p, sess) {
       return { result: 'success', status: 'NeedsReview' };
     }
 
-    PI_TIMES = {};
-    var confirmStart = Date.now();
+    var confirmStart = confirmT0;
     var res = piSave_(rows.sheet, m, sess.name, false);
     var tmText = '';
+    PI_TIMES.save_total = Date.now() - confirmStart - (PI_TIMES.lock_wait || 0) - (PI_TIMES.read_messages || 0);
     try { tmText = '\n(Confirm took ' + Math.round((Date.now() - confirmStart) / 1000) + ' s' + Object.keys(PI_TIMES).map(function (k) { return ', ' + k + ' ' + Math.round(PI_TIMES[k] / 1000) + ' s'; }).join('') + ')'; } catch (te) { tmText = ''; }
     if (!res.ok) {
       if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
