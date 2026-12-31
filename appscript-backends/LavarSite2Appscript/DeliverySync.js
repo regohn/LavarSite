@@ -44,7 +44,7 @@ var DS_HEADERS = {
   media1: ['media'], media2: ['media2'], media3: ['media3'], admin_comments: ['admincomments'], customer_name: ['customername'],
   service_type: ['servicetype'], payment_type: ['paymenttype'], gcash_info: ['gcashinfo'], resolution_notes: ['resolutionnotes'],
   transaction_date: ['transactiondate'], gcash_trans_name: ['gcashtransname', 'gcashtransactionname', 'gcashname'],
-  gcash_trans_amount: ['gcashtransamount', 'gcashtransactionamount'], amount_mismatch_flag: ['amountmismatchflag'],
+  gcash_trans_amount: ['gcashtransamount', 'gcashtransactionamount'], amount_mismatch_flag: ['amountmismatchflag', 'amountmismatch'],
   date_anomaly_flag: ['dateanomalyflag'], old_receipt_flag: ['oldreceiptflag'], created_date: ['createddate'],
   pos_amount: ['posamount'], pos_name: ['posname'], delivered_no_request: ['deliverednorequest'], tool_name: ['toolname']
 };
