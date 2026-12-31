@@ -334,7 +334,7 @@ function dmPushToSheet_() {
   var items = rows.data.map(function (r) { return { rec: r, state: r.sheet_state, dirty: r.sheet_dirty }; });
   try { dmWriteSheet_(items); }
   catch (e) {
-    piSbCall_('patch', 'deliveries?unique_id=in.(' + rows.data.map(function (r) { return '"' + String(r.unique_id).replace(/"/g, '') + '"'; }).join(',') + ')', { sheet_error: String(e && e.message ? e.message : e).slice(0, 300) }, 'return=minimal');
+    piSbCall_('patch', 'deliveries?unique_id=in.(' + rows.data.map(function (r) { return encodeURIComponent('"' + String(r.unique_id).replace(/"/g, '') + '"'); }).join(',') + ')', { sheet_error: String(e && e.message ? e.message : e).slice(0, 300) }, 'return=minimal');
     throw e;
   }
   var m = dmRpc_('delivery_mark_synced', { p_items: rows.data.map(function (r) { return { uid: r.unique_id, rev: r.rev }; }) });
@@ -530,7 +530,7 @@ function dmIdFixPlan() {
   var bad = [];
   var ks = Object.keys(keepers);
   if (ks.length) {
-    var r = piSbCall_('get', 'deliveries?select=unique_id,jo_number&unique_id=in.(' + ks.map(function (u) { return '"' + u.replace(/"/g, '') + '"'; }).join(',') + ')');
+    var r = piSbCall_('get', 'deliveries?select=unique_id,jo_number&unique_id=in.(' + ks.map(function (u) { return encodeURIComponent('"' + u.replace(/"/g, '') + '"'); }).join(',') + ')');
     if (r.code === 200 && Array.isArray(r.data)) {
       var sbJo = {}; r.data.forEach(function (x) { sbJo[x.unique_id] = String(x.jo_number); });
       ks.forEach(function (u) { if (sbJo[u] !== keepers[u].jo) bad.push(u + ' (tab row ' + keepers[u].row + ' JO ' + keepers[u].jo + ', Supabase JO ' + sbJo[u] + ')'); });
