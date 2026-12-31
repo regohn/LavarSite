@@ -73,6 +73,7 @@ function paymentInboxPost_(e) {
 
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
+    if (action === 'inboxUndoConfirm') return piJson_(piUndoConfirm_(p, sess));
     if (action === 'inboxKickSaves') { piRunQueuedSaves(); return piJson_({ result: 'success' }); }      // the page starts the waiting Delivery writes at once, no waiting for Google's timer
     if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
     if (action === 'inboxRefVerify') return piJson_(piRefVerify_(p, sess));
@@ -2047,6 +2048,65 @@ function piRunQueuedSaves() {
   }
 }
 
+
+// ------------------------------------------------------------------
+//  TESTING TOOL (admin only): undo a Confirm. Deletes the Delivery row that this Confirm created and puts the upload back to Confirm.
+//  Only for a row this tool added itself in the last 6 hours (its unique id carries the time it was made). Never touches older rows.
+// ------------------------------------------------------------------
+function piUndoConfirm_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { result: 'error', error: 'Only an admin can undo a confirm.' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var rows, m, uids;
+  try {
+    rows = piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS);
+    m = rows.rows.filter(function (r) { return String(r.MsgID) === String(p.uploadId) && r.Kind === 'upload'; })[0];
+    if (!m) return { result: 'error', error: 'Upload not found.' };
+    if (String(m.Status) !== 'Saved') return { result: 'error', error: 'This upload is ' + m.Status + ', not Saved.' };
+    var at = new Date(m.ConfirmedAt).getTime();
+    if (!at || Date.now() - at > 6 * 3600 * 1000) return { result: 'error', error: 'Undo only works for a Confirm made in the last 6 hours.' };
+    if (piReadSaveQueue_().some(function (j) { return j.id === String(m.MsgID); })) return { result: 'error', error: 'The Delivery row is still being written. Wait for the "Delivery tab updated" line, then try again.' };
+    uids = String(m.DeliveryUID || '').split(',').map(function (x) { return x.trim(); }).filter(String);
+    if (!uids.length) return { result: 'error', error: 'This upload has no Delivery row to undo.' };
+    // only rows this Confirm created: their unique id carries the time they were made
+    for (var i = 0; i < uids.length; i++) {
+      var mt = uids[i].match(/^UID-(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d+)Z/);
+      var made = mt ? Date.UTC(+mt[1], +mt[2] - 1, +mt[3], +mt[4], +mt[5], +mt[6]) : 0;
+      if (!made || made < at - 5 * 60000 || made > at + 30 * 60000) return { result: 'error', error: 'This Confirm filled an older Delivery row, not a new one. Undo it by hand in the sheet.' };
+    }
+    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saving' });
+  } finally {
+    lock.releaseLock();
+  }
+  var deleted = [], missing = [];
+  try {
+    var d = piDeliverySheet_();
+    var uidIdx = d.norm.indexOf('uniqueid');
+    var jorIdx = d.norm.indexOf('jor'); if (jorIdx < 0) jorIdx = 0;
+    var jos = piParseJos_(m.JOs);
+    var last = d.sheet.getLastRow();
+    var ids = d.sheet.getRange(2, uidIdx + 1, Math.max(last - 1, 1), 1).getValues();
+    var found = [];
+    uids.forEach(function (u) {
+      var row = -1;
+      for (var k = ids.length - 1; k >= 0; k--) if (String(ids[k][0]).trim() === u) { row = k + 2; break; }
+      if (row < 0) { missing.push(u); return; }
+      var jor = String(d.sheet.getRange(row, jorIdx + 1).getValue()).replace(/^#/, '').replace(/\.0$/, '').trim();
+      if (jos.indexOf(jor) < 0) { missing.push(u + ' (JO ' + jor + ' does not match)'); return; }
+      found.push(row);
+    });
+    found.sort(function (a, b) { return b - a; }).forEach(function (row) { d.sheet.deleteRow(row); deleted.push(row); });
+  } catch (e) {
+    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });
+    return { result: 'error', error: 'Could not delete the Delivery row: ' + (e && e.message ? e.message : e) };
+  }
+  if (missing.length && !deleted.length) {
+    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saved' });
+    return { result: 'error', error: 'The Delivery row was not found (' + missing.join('; ') + '). Nothing was changed.' };
+  }
+  piFinish_(rows.sheet, m, 'ReadyToConfirm', 'Undone by ' + sess.name + ' (testing). Delivery row ' + deleted.join(', ') + ' deleted. Please confirm again.' + (missing.length ? '\nNot found: ' + missing.join('; ') : ''), { DeliveryUID: '', ConfirmedBy: '', ConfirmedAt: '' });
+  return { result: 'success', deleted: deleted };
+}
 
 var PI_PORTAL_FILE_ID = '1Z5AYTJe6GH0V5zF2-l0E48Oy9dwDezuVv-KTPc8GdH8';   // LavarPaymentsFile (Payments Portal data)
 
