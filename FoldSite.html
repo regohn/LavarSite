@@ -375,6 +375,7 @@ function loadData() {
           } else {
             td.textContent = cell;
           }
+          if (index === 1 && !loadingWalangLog) tagPhotoCell(td, cell);
           tr.appendChild(td);
         });
         tableBody.appendChild(tr);
@@ -431,6 +432,7 @@ function loadData() {
           } else {
             td.textContent = cell;
           }
+          if (index === 1 && !loadingWalangLog) tagPhotoCell(td, cell);
           tr.appendChild(td);
         });
         tableBody.appendChild(tr);
@@ -586,6 +588,67 @@ function fetchTableForName(name) {
 
   </script>
 
+
+<!-- Fold photos: a button next to each J.O. that has photos -->
+<div id="photoView" style="display:none;position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.85);overflow:auto;padding:16px;color:#fff;text-align:center">
+  <button type="button" id="photoClose" class="nav-button" style="position:sticky;top:0">Close</button>
+  <div id="photoBody"></div>
+</div>
+<script>
+const PHOTO_URL = "https://script.google.com/macros/s/AKfycbz_gvAtAjY3ecsNhm6fjBDli-Uu4Uq6OxKWDH5b3rZDLkUHGfWKrLB6FWDLE2N5HKoB/exec";
+const joKey = v => parseInt(String(v).replace(/\D/g, ""), 10) || 0;
+let photosByJo = null;
+
+function tagPhotoCell(td, jo) {
+  td.dataset.jo = joKey(jo);
+  addPhotoButton(td);
+}
+
+function addPhotoButton(td) {
+  const list = photosByJo && photosByJo[td.dataset.jo];
+  if (!list || td.querySelector("button")) return;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = "\ud83d\udcf7 " + list.length;
+  b.style.marginLeft = "6px";
+  b.onclick = () => showPhotos(td.dataset.jo);
+  td.appendChild(b);
+}
+
+async function photoSrc(id, full) {
+  const r = await (await fetch(`${PHOTO_URL}?action=photo&id=${encodeURIComponent(id)}${full ? "&full=1" : ""}`)).json();
+  if (!r.ok) throw new Error(r.error);
+  return `data:${r.mime};base64,${r.data}`;
+}
+
+function showPhotos(jo) {
+  const body = document.getElementById("photoBody");
+  body.innerHTML = `<h3>J.O. ${jo}</h3>`;
+  document.getElementById("photoView").style.display = "block";
+  const byBag = {};
+  photosByJo[jo].forEach(p => (byBag[p.bag] = byBag[p.bag] || []).push(p));
+  Object.keys(byBag).sort((a, b) => a - b).forEach(bag => {
+    const h = document.createElement("p"); h.textContent = `Bag #${bag} (${byBag[bag][0].folder})`; body.appendChild(h);
+    byBag[bag].forEach(p => {
+      const img = document.createElement("img");
+      img.alt = "Loading...";
+      img.style.cssText = "width:140px;min-height:100px;margin:4px;border-radius:8px;object-fit:cover;cursor:pointer";
+      body.appendChild(img);
+      photoSrc(p.id).then(src => img.src = src).catch(() => img.alt = "Could not load");
+      img.onclick = () => photoSrc(p.id, true).then(src => { img.src = src; img.style.width = "100%"; img.style.maxWidth = "700px"; });
+    });
+  });
+}
+
+document.getElementById("photoClose").onclick = () => document.getElementById("photoView").style.display = "none";
+
+fetch(`${PHOTO_URL}?action=photos`).then(r => r.json()).then(d => {
+  if (!d.ok) return;
+  photosByJo = {};
+  d.rows.forEach(p => (photosByJo[p.jo] = photosByJo[p.jo] || []).push(p));
+  document.querySelectorAll("td[data-jo]").forEach(addPhotoButton);
+}).catch(() => { /* no photos shown */ });
+</script>
 
 </body>
 
