@@ -1,0 +1,156 @@
+--- /mnt/project-files/fold-site/plastics-patch/FoldFormSearchPickups/index.html	2026-12-28 00:00:59.989965000 +0000
++++ fold-form-index.html	2026-12-31 08:22:06.749514591 +0000
+@@ -570,6 +570,13 @@
+ }
+ }
+ 
++const fp = await collectFoldPhotos();
++if (!fp.ok) {
++alert("A photo did not upload. Tap Retry under it, or the x to remove it, then Submit again.");
++if (submitButton) { submitButton.disabled = false; if (submitButton.tagName === "BUTTON") { submitButton.textContent = originalButtonText; } else { submitButton.value = originalButtonText; } }
++return;
++}
++
+ const data = {
+ "JO NUMBER": formData.get("JO NUMBER"),
+ "NUMBER OF BAGS": formData.get("NUMBER OF BAGS"),
+@@ -578,7 +585,8 @@
+ "Comments": formData.get("Comments"),
+ "Date of Fold": formData.get("Date of Fold"),
+ "PickupUID": formData.get("PickupUID"),
+-"PLASTICS": plasticsText()
++"PLASTICS": plasticsText(),
++"PHOTOS": fp.json
+ };
+ 
+ try {
+@@ -971,6 +979,117 @@
+ });
+ 
+ 
++// ---- Fold photos (optional, up to FOLD_MAX_PHOTOS per bag; saved in Drive, only Drive IDs are sent on Submit) ----
++const FOLD_MAX_PHOTOS = 3;
++const foldPhotos = {}; // bagId -> [{key, status:'uploading'|'done'|'failed', id, dataUrl, promise}]
++let foldPhotoSeq = 0;
++
++function takeFoldPhoto(bID) {
++  const list = foldPhotos[bID] = foldPhotos[bID] || [];
++  if (list.length >= FOLD_MAX_PHOTOS) { alert("Up to " + FOLD_MAX_PHOTOS + " photos per bag."); return; }
++  const inp = document.createElement('input');
++  inp.type = 'file'; inp.accept = 'image/*'; inp.setAttribute('capture', 'environment');
++  inp.onchange = function () { if (inp.files && inp.files[0]) addFoldPhoto(bID, inp.files[0]); };
++  inp.click();
++}
++
++function foldShrink(file) { // long side 1400 px, JPEG, so it uploads fast on weak signal
++  return new Promise(function (resolve, reject) {
++    const url = URL.createObjectURL(file);
++    const img = new Image();
++    img.onload = function () {
++      const MAX = 1400, sc = Math.min(1, MAX / Math.max(img.width, img.height));
++      const c = document.createElement('canvas');
++      c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
++      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
++      URL.revokeObjectURL(url);
++      resolve(c.toDataURL('image/jpeg', 0.8));
++    };
++    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('Cannot read photo')); };
++    img.src = url;
++  });
++}
++
++async function addFoldPhoto(bID, file) {
++  const list = foldPhotos[bID] = foldPhotos[bID] || [];
++  const ph = { key: ++foldPhotoSeq, status: 'uploading', id: '', dataUrl: '', promise: null };
++  list.push(ph);
++  renderFoldPhotos(bID);
++  ph.promise = (async function () {
++    try { ph.dataUrl = await foldShrink(file); } catch (e) { ph.status = 'failed'; renderFoldPhotos(bID); return; }
++    renderFoldPhotos(bID);
++    await uploadFoldPhoto(bID, ph);
++  })();
++}
++
++function uploadFoldPhoto(bID, ph) {
++  ph.status = 'uploading'; renderFoldPhotos(bID);
++  const jo = (document.querySelector('[name="JO NUMBER"]') || {}).value || '';
++  const n = (foldPhotos[bID] || []).indexOf(ph) + 1;
++  ph.promise = new Promise(function (resolve) {
++    google.script.run
++      .withSuccessHandler(function (res) {
++        if (res && res.ok) { ph.id = res.id; ph.status = 'done'; } else { ph.status = 'failed'; }
++        renderFoldPhotos(bID); resolve();
++      })
++      .withFailureHandler(function () { ph.status = 'failed'; renderFoldPhotos(bID); resolve(); })
++      .saveFoldPhoto(ph.dataUrl, String(jo), bID, n);
++  });
++  return ph.promise;
++}
++
++function retryFoldPhoto(bID, key) {
++  const ph = (foldPhotos[bID] || []).find(function (p) { return p.key === key; });
++  if (ph && ph.dataUrl) uploadFoldPhoto(bID, ph);
++}
++
++function removeFoldPhoto(bID, key) { // only drops it from this form; a photo already in Drive is never deleted
++  foldPhotos[bID] = (foldPhotos[bID] || []).filter(function (p) { return p.key !== key; });
++  renderFoldPhotos(bID);
++}
++
++function renderFoldPhotos(bID) {
++  const box = document.getElementById('photos-' + bID); if (!box) return;
++  const list = foldPhotos[bID] || [];
++  box.innerHTML = '';
++  list.forEach(function (ph) {
++    const w = document.createElement('span');
++    w.style.cssText = 'position:relative;display:inline-block;';
++    const im = document.createElement('img');
++    im.src = ph.dataUrl || ''; im.style.cssText = 'width:52px;height:52px;object-fit:cover;border-radius:8px;border:2px solid ' + (ph.status === 'done' ? '#34c759' : ph.status === 'failed' ? '#ff3b30' : '#ff9500') + ';background:#eee;';
++    w.appendChild(im);
++    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'x';
++    x.style.cssText = 'position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:10px;border:none;background:#333;color:#fff;font-size:12px;line-height:20px;padding:0;';
++    x.onclick = function () { removeFoldPhoto(bID, ph.key); };
++    w.appendChild(x);
++    if (ph.status === 'failed' && ph.dataUrl) {
++      const r = document.createElement('button'); r.type = 'button'; r.textContent = 'Retry';
++      r.style.cssText = 'display:block;font-size:11px;color:#ff3b30;background:none;border:none;padding:0;';
++      r.onclick = function () { retryFoldPhoto(bID, ph.key); };
++      w.appendChild(r);
++    } else if (ph.status === 'uploading') {
++      const u = document.createElement('div'); u.textContent = '...'; u.style.cssText = 'font-size:11px;color:#8e8e93;text-align:center;'; w.appendChild(u);
++    }
++    box.appendChild(w);
++  });
++  const cnt = document.getElementById('photocount-' + bID);
++  if (cnt) cnt.textContent = list.length + ' of ' + FOLD_MAX_PHOTOS;
++}
++
++// Submit waits for uploads still running; returns {ok, json} where json = [{bag, n, id}]
++async function collectFoldPhotos() {
++  const all = [];
++  Object.keys(foldPhotos).forEach(function (b) {
++    if (!document.getElementById('bag-' + b)) return; // bag was removed
++    (foldPhotos[b] || []).forEach(function (p) { all.push({ bag: b, p: p }); });
++  });
++  await Promise.all(all.map(function (a) { return a.p.promise; }));
++  if (all.some(function (a) { return a.p.status !== 'done'; })) return { ok: false, json: '' };
++  const out = []; const seen = {};
++  all.forEach(function (a) { seen[a.bag] = (seen[a.bag] || 0) + 1; out.push({ bag: Number(a.bag), n: seen[a.bag], id: a.p.id }); });
++  return { ok: true, json: out.length ? JSON.stringify(out) : '' };
++}
++
+ let bagCount = 0;
+ const itemTypes = ["Bed Sheet", "Pillow Case", "Towel", "Blanket", "Socks", "Tshirt/Sando", "Pants", "Jacket", "Underwear","Others"];
+ 
+@@ -1013,6 +1132,11 @@
+ 
+     itemsHtml += `
+         </div>
++        <div class="fold-photo-row" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;border-top:1px solid #eee;padding-top:10px;">
++            <button type="button" class="btn" style="font-size:13px;" onclick="takeFoldPhoto(${bagCount})">&#128247; Take photo</button>
++            <span class="fold-photo-thumbs" id="photos-${bagCount}" style="display:flex;gap:6px;flex-wrap:wrap;"></span>
++            <span class="fold-photo-count" id="photocount-${bagCount}" style="font-size:12px;color:#8e8e93;">0 of ${FOLD_MAX_PHOTOS}</span>
++        </div>
+         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
+             <button type="button" class="btn text-danger" style="font-size: 11px; background: transparent; border:none;" onclick="removeBag(${bagCount})">Remove Bag</button>
+             <span style="font-size: 11px; color: #8e8e93;">Auto-saving to summary...</span>
