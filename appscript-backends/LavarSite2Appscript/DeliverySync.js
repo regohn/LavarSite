@@ -9,13 +9,12 @@
 //  Run once in the editor, in this order:
 //    dsAudit()         read-only: counts rows, blank/duplicate unique ids, headers the mapping does not know
 //    dsCopyHistory()   one-time copy of the history (upsert by unique_id, safe to re-run), then a sheet-vs-Supabase check
-//    dsSetup()         installs the nightly compare (03:00 Manila) and the edit trigger for hand edits on the Delivery tab
+//    dsSetup()         installs the nightly compare (03:00 Manila); hand edits on the sheet are listed in its email, no edit trigger
 //  Hooks (called by the save code, never throw): dsSyncRows([sheet row numbers]), dsSyncUids([unique ids]), dsDeleteUids([unique ids])
 // ------------------------------------------------------------------
 var DS_TABLE = 'deliveries';
 var DS_LOG_TABLE = 'delivery_compare_log';
 var DS_BATCH = 500;
-var DS_MAX_EDIT_ROWS = 300;          // a bigger paste is left to the nightly compare
 
 // ---- BEGIN SHARED MAPPER (an identical copy lives in supabase/phase1/CopyToSupabase.gs; the nightly compare catches any drift)
 var DS_TZ = 'Asia/Manila';
@@ -172,22 +171,6 @@ function dsDeleteUids(uids) {
     if (r.code >= 300) Logger.log('dsDeleteUids ' + r.code + ' ' + r.text);
     return list.length;
   } catch (e) { Logger.log('dsDeleteUids ' + e); return 0; }
-}
-
-/** Installable edit trigger (hand edits and pastes on the Delivery tab). It does not fire for script writes or for deleted rows. */
-function dsOnEdit(e) {
-  try {
-    if (!e || !e.range || !dsOn_()) return;
-    var sh = e.range.getSheet();
-    if (sh.getName() !== PI_TAB_DELIVERY) return;
-    var r1 = e.range.getRow(), r2 = r1 + e.range.getNumRows() - 1;
-    if (r2 < 2) return;
-    r1 = Math.max(r1, 2);
-    if (r2 - r1 + 1 > DS_MAX_EDIT_ROWS) { dsStat_('editSkippedBig', 0, r2 - r1 + 1); return; }
-    var rows = []; for (var n = r1; n <= r2; n++) rows.push(n);
-    var t0 = Date.now(), n2 = dsSyncRows(rows);
-    dsStat_('edit', (Date.now() - t0) / 1000, n2);
-  } catch (err) { Logger.log('dsOnEdit ' + err); }
 }
 
 // ------------------------------------------------------------------
@@ -367,11 +350,10 @@ function dsCleanStreak() {
 /** Today's trigger seconds per part (compare, edit, sync, copy). */
 function dsShowStats() { var t = PropertiesService.getScriptProperties().getProperty('ds_stats') || '{}'; Logger.log(t); return t; }
 
-/** Installs the nightly compare (03:00 Manila) and the edit trigger for the Delivery tab. Safe to re-run. */
+/** Installs the nightly compare (03:00 Manila). No edit trigger: hand edits show up as differences in the nightly email. Safe to re-run. */
 function dsSetup() {
   if (!(PropertiesService.getScriptProperties().getProperty('SUPABASE_URL') && PropertiesService.getScriptProperties().getProperty('SUPABASE_SERVICE_KEY'))) throw new Error('Add SUPABASE_URL and SUPABASE_SERVICE_KEY in Script Properties first.');
   ScriptApp.getProjectTriggers().forEach(function (t) { var f = t.getHandlerFunction(); if (f === 'dsNightlyCompare' || f === 'dsOnEdit') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('dsNightlyCompare').timeBased().everyDays(1).atHour(3).inTimezone('Asia/Manila').create();
-  ScriptApp.newTrigger('dsOnEdit').forSpreadsheet(piSs_()).onEdit().create();
-  Logger.log('Nightly compare at about 03:00 Manila and the Delivery edit trigger are ON. Switch the side-by-side saves off with Script Property ds_off = 1.');
+  Logger.log('Nightly compare at about 03:00 Manila is ON. Switch the side-by-side saves off with Script Property ds_off = 1.');
 }
