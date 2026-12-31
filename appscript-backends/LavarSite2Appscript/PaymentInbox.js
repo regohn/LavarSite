@@ -1450,8 +1450,10 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   if (noReq !== null) base.deliverednorequest = noReq;
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
   var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
-  if (refIdx > -1) piTime_('w_numformat', function () { sh.getRange(dest, refIdx + 1).setNumberFormat('@'); });
+  // The ref stays text without a separate setNumberFormat call (that one call alone took 35-45 s on this sheet): a leading apostrophe makes Sheets keep digits as text.
+  if (refIdx > -1 && typeof rowData[refIdx] === 'string' && /^[0-9.eE+\-]+$/.test(rowData[refIdx])) rowData[refIdx] = "'" + rowData[refIdx];
   piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); });
+  piTime_('w_flush', function () { SpreadsheetApp.flush(); });
 
   var dnr = col('deliverednorequest');
   var tFormulas = Date.now();
@@ -1990,6 +1992,14 @@ function piQueueSave_(job) {
   piScheduleSaves_(2);
 }
 
+/** Removes a finished job from the queue, under the script lock for a moment so a Confirm adding a job at the same time is not lost. */
+function piDropSaveJob_(id) {
+  var l = LockService.getScriptLock();
+  l.waitLock(20000);
+  try { piWriteSaveQueue_(piReadSaveQueue_().filter(function (j) { return j.id !== id; })); }
+  finally { l.releaseLock(); }
+}
+
 function piScheduleSaves_(seconds) {
   var pending = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'piRunQueuedSaves'; });
   if (!pending) ScriptApp.newTrigger('piRunQueuedSaves').timeBased().after(seconds * 1000).create();
@@ -2004,9 +2014,10 @@ function piClearSaveTriggers_() {
 /** Trigger handler: writes the Delivery rows of the Confirms that are waiting, one at a time. */
 function piRunQueuedSaves() {
   piClearSaveTriggers_();
-  var lock = LockService.getScriptLock();
-  try { lock.waitLock(30000); } catch (e) { piScheduleSaves_(10); return; }     // busy: try again soon
-  PI_LOCK_HELD = true;
+  // Its own lock (not the script lock): the Delivery write takes a minute or more, and the script lock would make every
+  // other Confirm, upload and login wait ("lock timeout"). Chat updates below take the script lock only for a moment.
+  var lock = LockService.getUserLock();
+  try { lock.waitLock(5000); } catch (e) { piScheduleSaves_(10); return; }     // another run is writing: try again soon
   try {
     for (var guard = 0; guard < 5; guard++) {
       var q = piReadSaveQueue_();
@@ -2029,10 +2040,9 @@ function piRunQueuedSaves() {
           piFinish_(rows.sheet, m, res.review ? 'Rejected' : 'ReadyToConfirm', 'The Delivery row was not written. ' + res.text + (res.review ? '' : '\nPlease press Confirm again.'), { ConfirmedBy: '', ConfirmedAt: '' });
         }
       }
-      piWriteSaveQueue_(piReadSaveQueue_().filter(function (j) { return j.id !== job.id; }));
+      piDropSaveJob_(job.id);
     }
   } finally {
-    PI_LOCK_HELD = false;
     lock.releaseLock();
   }
 }
