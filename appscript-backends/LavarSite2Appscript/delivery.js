@@ -163,7 +163,8 @@ function doPost(e) {
           var targetCell = sheet.getRange(destinationRow, colIndex);
           if (!targetCell.getFormula()) {
             var sourceCell = sheet.getRange(2, colIndex); // row 2 of that column
-            if (sourceCell.getFormula()) {
+            var srcF = sourceCell.getFormula();
+            if (srcF && !/^=\s*arrayformula\s*\(/i.test(srcF)) {   // an array formula in row 2 already fills every row: never copy it down
               sourceCell.copyTo(targetCell);
             }
           }
