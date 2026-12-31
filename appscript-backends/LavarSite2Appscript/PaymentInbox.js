@@ -55,6 +55,7 @@ function paymentInboxPost_(e) {
     if (action === 'inboxLogin') return piJson_(piLogin_(p));
     if (action === 'inboxLoginNames') return piJson_(piLoginNames_());
     if (action === 'inboxFoldLock') return piJson_(piFoldLock_());
+    if (action === 'inboxDmAssociate') return piJson_(dmAssociateWeb_(p));
     if (action === 'inboxPing') return piJson_({ result: 'success' });
     if (action === 'inboxAdminDecision') return piJson_(piAdminDecision_(p));
     if (action === 'inboxAdminList') return piJson_(piAdminList_(p));
@@ -96,6 +97,9 @@ function paymentInboxPost_(e) {
     if (action === 'inboxDeleteChat') return piJson_(piDeleteChat_(p, sess));
     if (action === 'inboxChats') return piJson_(piChats_(p, sess));
     if (action === 'inboxMessages') return piJson_(piMessages_(p, sess));
+    if (action === 'inboxDeliveryFind') return piJson_(dmEditFind_(p, sess));
+    if (action === 'inboxDeliveryEdit') return piJson_(dmEditSave_(p, sess));
+    if (action === 'inboxDeliveryHistory') return piJson_(dmEditHistory_(p, sess));
     if (action === 'inboxConfirm') return piJson_(piConfirm_(p, sess));
     if (action === 'inboxPicture') return piJson_(piPicture_(p, sess));
     return piJson_({ result: 'error', error: 'Unknown inbox action: ' + action });

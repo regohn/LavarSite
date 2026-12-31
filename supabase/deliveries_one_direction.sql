@@ -186,3 +186,88 @@ revoke all on function public.delivery_apply_ops(text, text, jsonb), public.deli
   public.delivery_save_record(jsonb, text), public.delivery_ref_owner(text, text[]) from public, anon, authenticated;
 grant execute on function public.delivery_apply_ops(text, text, jsonb), public.delivery_undo(text), public.delivery_mark_synced(jsonb),
   public.delivery_save_record(jsonb, text), public.delivery_ref_owner(text, text[]) to service_role;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Edits that are not a payment save: admin Edit delivery screen, Rescan, Reconcile (associate a ref to a JO).
+-- Every change keeps who, when and the old values in delivery_edits. The timer then writes only the changed cells to the tab.
+-- ---------------------------------------------------------------------------------------------------------
+create table if not exists public.delivery_edits (
+  id bigserial primary key,
+  edited_at timestamptz not null default now(),
+  uid text not null, jo text, who text, source text,
+  old jsonb, new jsonb
+);
+create index if not exists delivery_edits_uid_idx on public.delivery_edits (uid);
+alter table public.delivery_edits enable row level security;   -- no policies: service key only
+
+create or replace function public.delivery_patch(p_uid text, p_patch jsonb, p_who text, p_source text, p_check_ref boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare
+  v_row public.deliveries%rowtype; r public.deliveries; k text; v_old jsonb := '{}'::jsonb; v_dirty text[] := '{}'; v_dup text; v_ref text; v_patch jsonb; v_raw text; v_extra jsonb;
+  allowed text[] := array['jo_number','delivery_staff','comments','media1','media2','media3','admin_comments','customer_name','service_type','payment_type','gcash_info',
+    'resolution_notes','transaction_date','gcash_trans_name','gcash_trans_amount','amount_mismatch_flag','date_anomaly_flag','old_receipt_flag','delivered_no_request'];
+begin
+  select * into v_row from public.deliveries where unique_id = p_uid and sheet_state <> 'pending_delete' for update;
+  if not found then return jsonb_build_object('ok', false, 'error', 'notfound'); end if;
+  v_raw := p_patch->>'raw_transaction_date';
+  v_patch := p_patch - 'raw_transaction_date';
+  for k in select jsonb_object_keys(v_patch) loop
+    if k <> all(allowed) then return jsonb_build_object('ok', false, 'error', 'The column ' || k || ' cannot be edited.'); end if;
+  end loop;
+  v_ref := btrim(coalesce(v_patch->>'gcash_info', ''));
+  if p_check_ref and v_patch ? 'gcash_info' and v_ref <> '' and lower(v_ref) not like 'noref%' and v_ref <> '000000' then
+    perform pg_advisory_xact_lock(hashtext(lower(v_ref)));
+    select jo_number into v_dup from public.deliveries
+      where sheet_state <> 'pending_delete' and lower(btrim(gcash_info)) = lower(v_ref) and unique_id <> p_uid
+        and lower(btrim(regexp_replace(coalesce(jo_number, ''), '^#', ''))) <> lower(btrim(regexp_replace(coalesce(v_row.jo_number, ''), '^#', ''))) order by id limit 1;
+    if found then return jsonb_build_object('ok', false, 'error', 'dup', 'jor', v_dup); end if;
+  end if;
+  for k in select jsonb_object_keys(v_patch) loop
+    v_old := v_old || jsonb_build_object(k, to_jsonb(v_row) -> k);
+    v_dirty := v_dirty || k;
+  end loop;
+  r := jsonb_populate_record(v_row, v_patch);
+  v_extra := coalesce(v_row.extra, '{}'::jsonb);
+  if v_patch ? 'transaction_date' or v_raw is not null then
+    v_extra := v_extra - 'raw_transaction_date';
+    if r.transaction_date is null and btrim(coalesce(v_raw, '')) <> '' then v_extra := v_extra || jsonb_build_object('raw_transaction_date', btrim(v_raw)); end if;
+    if not ('transaction_date' = any(v_dirty)) then v_dirty := v_dirty || 'transaction_date'; end if;
+    v_old := v_old || jsonb_build_object('transaction_date', to_jsonb(v_row) -> 'transaction_date', 'raw_transaction_date', v_row.extra -> 'raw_transaction_date');
+  end if;
+  update public.deliveries set
+    jo_number = r.jo_number, delivery_staff = r.delivery_staff, comments = r.comments, media1 = r.media1, media2 = r.media2, media3 = r.media3,
+    admin_comments = r.admin_comments, customer_name = r.customer_name, service_type = r.service_type, payment_type = r.payment_type, gcash_info = r.gcash_info,
+    resolution_notes = r.resolution_notes, transaction_date = r.transaction_date, gcash_trans_name = r.gcash_trans_name, gcash_trans_amount = r.gcash_trans_amount,
+    amount_mismatch_flag = r.amount_mismatch_flag, date_anomaly_flag = r.date_anomaly_flag, old_receipt_flag = r.old_receipt_flag, delivered_no_request = r.delivered_no_request,
+    extra = v_extra, rev = rev + 1, updated_at = now(), save_who = p_who,
+    sheet_state = case when sheet_state = 'pending_new' then 'pending_new' else 'pending_update' end,
+    sheet_dirty = case when sheet_state = 'pending_new' or (sheet_state = 'pending_update' and sheet_dirty is null) then sheet_dirty
+                       else array(select distinct unnest(coalesce(sheet_dirty, '{}') || v_dirty)) end
+    where unique_id = p_uid;
+  insert into public.delivery_edits (uid, jo, who, source, old, new) values (p_uid, v_row.jo_number, p_who, p_source, v_old, p_patch);
+  return jsonb_build_object('ok', true, 'uid', p_uid, 'jo', v_row.jo_number);
+end $fn$;
+
+-- Reconcile: give a ref to the JO's first Delivery row, only when that row has no ref yet (or the same one). JO is matched on its digits, like handleGcashAssociation did.
+create or replace function public.delivery_associate(p_ref text, p_jo text, p_who text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare v_row public.deliveries%rowtype; v_digits text := regexp_replace(coalesce(p_jo, ''), '[^0-9]', '', 'g'); v_e text; v_ref text := btrim(coalesce(p_ref, ''));
+begin
+  if v_digits = '' or v_ref = '' then return jsonb_build_object('ok', false, 'error', 'missing'); end if;
+  select * into v_row from public.deliveries where regexp_replace(coalesce(jo_number, ''), '[^0-9]', '', 'g') = v_digits and sheet_state <> 'pending_delete' order by id limit 1 for update;
+  if not found then return jsonb_build_object('ok', false, 'error', 'notfound'); end if;
+  v_e := btrim(coalesce(v_row.gcash_info, ''));
+  if not (v_e = '' or v_e = '000000' or v_e = v_ref) then return jsonb_build_object('ok', false, 'error', 'conflict', 'existing', v_e); end if;
+  if v_e <> v_ref then
+    update public.deliveries set gcash_info = v_ref, rev = rev + 1, updated_at = now(), save_who = p_who,
+      sheet_state = case when sheet_state = 'pending_new' then 'pending_new' else 'pending_update' end,
+      sheet_dirty = case when sheet_state = 'pending_new' or (sheet_state = 'pending_update' and sheet_dirty is null) then sheet_dirty
+                         else array(select distinct unnest(coalesce(sheet_dirty, '{}') || array['gcash_info'])) end
+      where id = v_row.id;
+    insert into public.delivery_edits (uid, jo, who, source, old, new) values (v_row.unique_id, v_row.jo_number, p_who, 'reconcile', jsonb_build_object('gcash_info', v_row.gcash_info), jsonb_build_object('gcash_info', v_ref));
+  end if;
+  return jsonb_build_object('ok', true, 'uid', v_row.unique_id);
+end $fn$;
+
+revoke all on function public.delivery_patch(text, jsonb, text, text, boolean), public.delivery_associate(text, text, text) from public, anon, authenticated;
+grant execute on function public.delivery_patch(text, jsonb, text, text, boolean), public.delivery_associate(text, text, text) to service_role;

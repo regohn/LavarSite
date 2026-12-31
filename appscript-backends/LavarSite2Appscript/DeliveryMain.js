@@ -389,3 +389,158 @@ function dmStatus() {
   Logger.log(JSON.stringify(out));
   return out;
 }
+
+// ------------------------------------------------------------------
+//  Admin "Edit delivery" (Delivery Chat), Rescan and Reconcile. Each change is one Supabase call (delivery_patch / delivery_associate);
+//  who, when and the old values are kept in public.delivery_edits; the timer then copies only the changed cells to the tab.
+// ------------------------------------------------------------------
+var DM_EDIT_FIELDS = ['jo_number', 'delivery_staff', 'customer_name', 'service_type', 'payment_type', 'gcash_info', 'gcash_trans_name', 'gcash_trans_amount',
+  'transaction_date', 'comments', 'admin_comments', 'resolution_notes', 'amount_mismatch_flag', 'date_anomaly_flag', 'old_receipt_flag', 'delivered_no_request'];
+
+/** Admin search: p.q = JO number, ref or customer text. Returns up to 15 rows with the editable fields. */
+function dmEditFind_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  if (!dmOn_()) return { result: 'error', error: 'Editing deliveries here starts when Supabase becomes the main record. Until then edit the Delivery tab.' };
+  var q = String(p.q || '').replace(/[^\w #.\-]/g, '').trim();
+  if (q.length < 3) return { result: 'error', error: 'Type at least 3 letters or digits.' };
+  var like = '*' + encodeURIComponent(q) + '*';
+  var r = piSbCall_('get', 'deliveries?select=unique_id,' + DM_EDIT_FIELDS.join(',') + ',created_date,sheet_state&sheet_state=neq.pending_delete&or=(jo_number.ilike.' + like + ',gcash_info.ilike.' + like + ',customer_name.ilike.' + like + ')&order=id.desc&limit=15');
+  if (r.code !== 200 || !Array.isArray(r.data)) return { result: 'error', error: 'Supabase could not be read (HTTP ' + r.code + ').' };
+  return { result: 'success', rows: r.data };
+}
+
+/** Admin save: p.uid, p.changes = JSON {field: value}. Refuses a gcash_info already used by a different JO. */
+function dmEditSave_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  if (!dmOn_()) return { result: 'error', error: 'Editing deliveries here starts when Supabase becomes the main record.' };
+  var ch; try { ch = JSON.parse(String(p.changes || '{}')); } catch (e) { return { result: 'error', error: 'Bad request.' }; }
+  var patch = {};
+  Object.keys(ch).forEach(function (k) {
+    if (DM_EDIT_FIELDS.indexOf(k) < 0) return;
+    var v = ch[k];
+    if (k === 'gcash_trans_amount') { v = String(v).replace(/[^0-9.\-]/g, ''); v = v === '' ? null : Number(v); }
+    else if (k === 'transaction_date') { v = String(v || '').trim() === '' ? null : String(v).trim(); }
+    else if (/_flag$|^delivered_no_request$/.test(k)) { v = (v === true || v === 'true' || v === '1' || String(v).toLowerCase() === 'yes'); }
+    else v = String(v == null ? '' : v);
+    patch[k] = v;
+  });
+  if (!Object.keys(patch).length) return { result: 'error', error: 'Nothing was changed.' };
+  if (patch.transaction_date) {
+    var d = new Date(patch.transaction_date.replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(patch.transaction_date) ? '' : '+08:00'));
+    if (isNaN(d.getTime())) { patch.raw_transaction_date = patch.transaction_date; patch.transaction_date = null; }
+    else patch.transaction_date = d.toISOString();
+  }
+  var r = dmRpc_('delivery_patch', { p_uid: String(p.uid || ''), p_patch: patch, p_who: sess.name, p_source: 'edit', p_check_ref: true });
+  if (r.code !== 200 || !r.data) return { result: 'error', error: 'Supabase did not save it (HTTP ' + r.code + '). Nothing was changed.' };
+  if (!r.data.ok) return { result: 'error', error: r.data.error === 'dup' ? 'That ref is already on JO ' + r.data.jor + '. Nothing was changed.' : r.data.error === 'notfound' ? 'That delivery row was not found.' : String(r.data.error) };
+  dmFlag_();
+  return { result: 'success', uid: r.data.uid };
+}
+
+/** Admin: the edit history of one row (who, when, old value). */
+function dmEditHistory_(p, sess) {
+  if (!sess || sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  var r = piSbCall_('get', 'delivery_edits?select=edited_at,who,source,old,new&uid=eq.' + encodeURIComponent(String(p.uid || '')) + '&order=id.desc&limit=30');
+  if (r.code !== 200 || !Array.isArray(r.data)) return { result: 'error', error: 'Could not read the history.' };
+  return { result: 'success', items: r.data };
+}
+
+/** Rescan (Receipt Tools menu): one row of the tab -> Supabase. row = tab row number; data = the reviewed Gemini result. Returns the message for the dialog. */
+function dmRescanApply_(row, data) {
+  var d = piDeliverySheet_(), norm = d.norm;
+  var ui = norm.indexOf('uniqueid'); if (ui < 0) throw new Error('The Delivery tab has no UniqueID column.');
+  var uid = String(d.sheet.getRange(row, ui + 1).getValue() || '').trim();
+  if (!uid) throw new Error('This row has no UniqueID, so it cannot be changed. Nothing was changed.');
+  var newRef = data.fullRefNo || data.shortRefNo;
+  if (!newRef) throw new Error('No reference number to apply. Nothing was changed.');
+  var patch = { gcash_info: String(newRef) };
+  if (data.paymentType) patch.payment_type = String(data.paymentType);
+  if (data.amount) patch.gcash_trans_amount = Number(String(data.amount).replace(/[^0-9.\-]/g, ''));
+  if (data.transactionDate) {
+    var t = new Date(String(data.transactionDate));
+    if (isNaN(t.getTime())) patch.raw_transaction_date = String(data.transactionDate); else patch.transaction_date = t.toISOString();
+  }
+  var who = 'Rescan (' + (Session.getActiveUser().getEmail() || 'admin') + ')';
+  var r = dmRpc_('delivery_patch', { p_uid: uid, p_patch: patch, p_who: who, p_source: 'rescan', p_check_ref: false });
+  if (r.code !== 200 || !r.data || !r.data.ok) throw new Error('Supabase did not save it (' + (r.data && r.data.error ? r.data.error : 'HTTP ' + r.code) + '). Nothing was changed.');
+  dmFlag_();
+  return 'Row ' + row + ' updated with reference ' + newRef + ' (it reaches the Delivery tab within a few minutes).';
+}
+
+/**
+ * Reconcile: web endpoint for the JODeliveryRequest script (its handleGcashAssociation calls this instead of writing the tab).
+ * Called with action=inboxDmAssociate, ref, jo, key = Script Property DM_ASSOC_KEY (typed by Willmar in both projects, never posted).
+ */
+function dmAssociateWeb_(p) {
+  var key = PropertiesService.getScriptProperties().getProperty('DM_ASSOC_KEY');
+  if (!key || String(p.key || '') !== key) return { result: 'error', error: 'Not allowed.' };
+  if (!dmOn_()) return { result: 'off' };
+  var r = dmRpc_('delivery_associate', { p_ref: String(p.ref || ''), p_jo: String(p.jo || ''), p_who: 'Reconcile' });
+  if (r.code !== 200 || !r.data) return { result: 'error', error: 'Supabase did not save it (HTTP ' + r.code + ').' };
+  if (!r.data.ok) return { result: 'error', error: r.data.error, existing: r.data.existing || '' };
+  dmFlag_();
+  return { result: 'success', uid: r.data.uid };
+}
+
+// ------------------------------------------------------------------
+//  Tab protection. Once Supabase is the main record only the script owner's account writes the Delivery tab (all scripts run as that account).
+//  dmProtectTab(): protects the tab, removes every other editor. dmUnprotectTab(): lifts it (back-out). Both are run by hand in the editor.
+// ------------------------------------------------------------------
+var DM_PROTECT_DESC = 'Delivery tab: copy of Supabase (edit in Delivery Chat)';
+function dmProtectTab() {
+  var sh = piDeliverySheet_().sheet;
+  var me = Session.getEffectiveUser();
+  var pr = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).filter(function (p) { return p.getDescription() === DM_PROTECT_DESC; })[0] || sh.protect();
+  pr.setDescription(DM_PROTECT_DESC);
+  pr.addEditor(me);
+  pr.removeEditors(pr.getEditors().filter(function (u) { return u.getEmail() !== me.getEmail(); }));
+  if (pr.canDomainEdit()) pr.setDomainEdit(false);
+  Logger.log('Delivery tab protected. Only ' + me.getEmail() + ' can edit it. Run dmUnprotectTab() to lift this.');
+}
+function dmUnprotectTab() {
+  var sh = piDeliverySheet_().sheet, n = 0;
+  sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(function (p) { if (p.getDescription() === DM_PROTECT_DESC) { p.remove(); n++; } });
+  Logger.log('Protection removed (' + n + ').');
+}
+
+// ------------------------------------------------------------------
+//  ID fix, DRY RUN ONLY. Lists what would be written; writes nothing to the tab or to Supabase.
+//  Rows with a JOR but no unique id, and every row of a shared id except the LAST one (the one the history copy kept) would get a new id 'FIX-<jo>-<row>'.
+//  After Willmar's OK a separate apply step writes the ids to the tab and adds those rows to Supabase.
+// ------------------------------------------------------------------
+function dmIdFixPlan() {
+  var d = piDeliverySheet_(), sh = d.sheet, norm = d.norm;
+  var ui = norm.indexOf('uniqueid'), ji = norm.indexOf('jor');
+  if (ui < 0 || ji < 0) throw new Error('The Delivery tab needs JOR and UniqueID columns.');
+  var last = sh.getLastRow(), vals = sh.getRange(2, 1, last - 1, d.headers.length).getValues();
+  var byUid = {}, plan = [];
+  vals.forEach(function (r, i) {
+    var row = i + 2, jo = dsJo_(r[ji]), uid = String(r[ui] === null ? '' : r[ui]).trim();
+    if (!jo) return;
+    if (!uid) { plan.push({ row: row, jo: jo, old: '', why: 'blank id', fresh: 'FIX-' + jo + '-' + row }); return; }
+    (byUid[uid] = byUid[uid] || []).push({ row: row, jo: jo });
+  });
+  var keepers = {};
+  Object.keys(byUid).forEach(function (u) {
+    var g = byUid[u]; if (g.length < 2) return;
+    keepers[u] = g[g.length - 1];
+    g.slice(0, -1).forEach(function (x) { plan.push({ row: x.row, jo: x.jo, old: u, why: 'shared by ' + g.length + ' rows (keeps: row ' + g[g.length - 1].row + ')', fresh: 'FIX-' + x.jo + '-' + x.row }); });
+  });
+  // check the keepers against Supabase: the copied row must have the same JO as the row that keeps the id
+  var bad = [];
+  var ks = Object.keys(keepers);
+  if (ks.length) {
+    var r = piSbCall_('get', 'deliveries?select=unique_id,jo_number&unique_id=in.(' + ks.map(function (u) { return '"' + u.replace(/"/g, '') + '"'; }).join(',') + ')');
+    if (r.code === 200 && Array.isArray(r.data)) {
+      var sbJo = {}; r.data.forEach(function (x) { sbJo[x.unique_id] = String(x.jo_number); });
+      ks.forEach(function (u) { if (sbJo[u] !== keepers[u].jo) bad.push(u + ' (tab row ' + keepers[u].row + ' JO ' + keepers[u].jo + ', Supabase JO ' + sbJo[u] + ')'); });
+    } else bad.push('Supabase could not be read (' + r.code + ')');
+  }
+  plan.sort(function (a, b) { return a.row - b.row; });
+  var lines = ['ID FIX DRY RUN (nothing written): ' + plan.length + ' rows would get a new id'];
+  plan.forEach(function (p) { lines.push('  row ' + p.row + '  JO ' + p.jo + '  ' + (p.old ? 'was ' + p.old : 'no id') + '  -> ' + p.fresh + '   [' + p.why + ']'); });
+  lines.push(bad.length ? 'CHECK: ' + bad.join('; ') : 'Check passed: every kept row matches the copy in Supabase.');
+  lines.push('Each of these rows would also be added to Supabase (table deliveries) with its new id.');
+  Logger.log(lines.join('\n'));
+  return plan;
+}
