@@ -19,7 +19,7 @@ function doPost(e) {
   }
 
   // Payment Inbox (paymentinbox.html): every action that starts with "inbox" is handled in PaymentInbox.js
-  if (String(e.parameter.action || '').indexOf('inbox') === 0) {
+  if (String(e.parameter.action || '').indexOf('inbox') === 0 || e.parameter.action === 'appMaster') {
     return paymentInboxPost_(e);
   }
 
