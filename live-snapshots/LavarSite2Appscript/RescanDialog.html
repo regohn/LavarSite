@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    body { font-family: Arial, sans-serif; font-size: 13px; padding: 10px; color: #333; }
+    #receiptImg { max-width: 100%; max-height: 260px; border: 1px solid #ddd; border-radius: 4px; display: block; margin-bottom: 10px; }
+    .field { margin-bottom: 6px; }
+    .label { font-weight: bold; color: #555; }
+    button { padding: 8px 14px; margin-right: 8px; margin-top: 10px; cursor: pointer; border-radius: 4px; border: 1px solid #ccc; }
+    #rescanBtn { background: #007bff; color: white; border: none; }
+    #applyBtn { background: #28a745; color: white; border: none; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status { margin-top: 10px; font-weight: bold; }
+    .result-box { border: 1px solid #ccc; border-radius: 4px; padding: 10px; margin-top: 10px; background: #f9f9f9; display: none; }
+  </style>
+</head>
+<body>
+  <div id="loading">Loading row details...</div>
+  <div id="content" style="display:none;">
+    <div class="field"><span class="label">JO#:</span> <span id="jo"></span></div>
+    <div class="field"><span class="label">Customer:</span> <span id="customerName"></span></div>
+    <div class="field"><span class="label">Current Ref:</span> <span id="currentRef"></span></div>
+    <div id="imgWrapper"></div>
+
+    <button id="rescanBtn" onclick="doRescan()">🔄 Rescan with Gemini</button>
+
+    <div id="resultBox" class="result-box">
+      <div class="field"><span class="label">New Ref#:</span> <span id="newRef"></span></div>
+      <div class="field"><span class="label">Amount:</span> ₱<span id="newAmount"></span></div>
+      <div class="field"><span class="label">Type:</span> <span id="newType"></span></div>
+      <div class="field"><span class="label">Date:</span> <span id="newDate"></span></div>
+      <button id="applyBtn" onclick="doApply()">✅ Apply to Sheet</button>
+    </div>
+
+    <div id="status"></div>
+  </div>
+
+  <script>
+    const row = <?= row ?>;
+    let lastResult = null;
+
+    window.onload = function () {
+      google.script.run.withSuccessHandler(renderRowData).withFailureHandler(showError).rescanTool_getRowData(row);
+    };
+
+    function renderRowData(data) {
+      document.getElementById('jo').innerText = data.jo || '(none)';
+      document.getElementById('customerName').innerText = data.customerName || '(none)';
+      document.getElementById('currentRef').innerText = data.currentRef || '(empty)';
+
+      if (data.hasImage) {
+        document.getElementById('imgWrapper').innerHTML = '<img id="receiptImg" src="' + data.imageDataUri + '" />';
+      } else {
+        document.getElementById('imgWrapper').innerHTML = '<p style="color:#d9534f;">⚠️ No image found in column F for this row.</p>';
+        document.getElementById('rescanBtn').disabled = true;
+      }
+
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('content').style.display = 'block';
+    }
+
+    function doRescan() {
+      document.getElementById('status').innerText = '⏳ Rescanning with Gemini...';
+      document.getElementById('rescanBtn').disabled = true;
+      google.script.run.withSuccessHandler(showResult).withFailureHandler(showError).rescanTool_runGemini(row);
+    }
+
+    function showResult(data) {
+      lastResult = data;
+      document.getElementById('rescanBtn').disabled = false;
+      document.getElementById('status').innerText = '';
+
+      if (!data.fullRefNo && !data.shortRefNo) {
+        document.getElementById('status').innerText = '⚠️ Still no legible reference number found.';
+        document.getElementById('resultBox').style.display = 'none';
+        return;
+      }
+
+      document.getElementById('newRef').innerText = data.fullRefNo || data.shortRefNo;
+      document.getElementById('newAmount').innerText = data.amount || '(none)';
+      document.getElementById('newType').innerText = data.paymentType || '(none)';
+      document.getElementById('newDate').innerText = data.transactionDate || '(none)';
+      document.getElementById('resultBox').style.display = 'block';
+    }
+
+    function doApply() {
+      document.getElementById('status').innerText = '⏳ Applying to sheet...';
+      google.script.run.withSuccessHandler(function (msg) {
+        document.getElementById('status').innerText = '✅ ' + msg;
+        document.getElementById('resultBox').style.display = 'none';
+      }).withFailureHandler(showError).rescanTool_applyResult(row, lastResult);
+    }
+
+    function showError(err) {
+      document.getElementById('status').innerText = '❌ ' + err.message;
+      document.getElementById('rescanBtn').disabled = false;
+    }
+  </script>
+</body>
+</html>
