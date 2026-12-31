@@ -1364,6 +1364,17 @@ function piFlagText_(flags, type) {
 
 /** Writes one payment for one JO. Fills the JO's existing delivery row when it has no payment yet; otherwise adds a new row with the service type chosen on the upload. */
 /** Puts the POS values of a JO into a new Delivery row object: Created Date, POS Amount, POS Name (what the old per-row formulas returned). */
+/** Column M ("delivered, no request") as a value, what the old formula answered: "no request" for a Delivery JO that is not in PickupReq column N, else "". null if PickupReq cannot be read. */
+function piNoRequestValue_(jo, serviceType) {
+  try {
+    if (String(serviceType || 'Delivery') !== 'Delivery') return '';
+    var id = PropertiesService.getScriptProperties().getProperty('key');
+    var vals = Sheets.Spreadsheets.Values.get(id, 'PickupReq!N:N', { valueRenderOption: 'UNFORMATTED_VALUE' }).values || [];
+    var want = String(jo).replace(/^#/, '').trim();
+    for (var i = 0; i < vals.length; i++) if (vals[i] && String(vals[i][0]).trim() === want) return '';
+    return 'no request';
+  } catch (e) { Logger.log('piNoRequestValue_ ' + e); return null; }
+}
 function piPosValuesInto_(base, jo) {
   try {
     var b = piJoBasic_(String(jo).replace(/^#/, '').trim());
@@ -1433,14 +1444,16 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   };
   for (var key in values) base[key] = values[key];
   piPosValuesInto_(base, jo);
+  var noReq = piNoRequestValue_(jo, base.servicetype);          // column M as a plain value: no formula to recalculate; null = could not read, formula is used instead
+  if (noReq !== null) base.deliverednorequest = noReq;
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
   var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
   if (refIdx > -1) sh.getRange(dest, refIdx + 1).setNumberFormat('@');
-  piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); SpreadsheetApp.flush(); });
+  piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); });
 
   var dnr = col('deliverednorequest');
   var tFormulas = Date.now();
-  if (dnr > -1) sh.getRange(dest, dnr + 1).setFormula('=IF(K' + dest + '="Delivery",IF(COUNTIFS(PickupReq!N:N,A' + dest + ')=0,"no request",""),"")');
+  if (dnr > -1 && noReq === null) sh.getRange(dest, dnr + 1).setFormula('=IF(K' + dest + '="Delivery",IF(COUNTIFS(PickupReq!N:N,A' + dest + ')=0,"no request",""),"")');
   // Created Date (Q), POS Amount (R) and POS Name (S) are plain values now (piPosValuesInto_), no formula is copied down.
   ['createddate', 'posamount'].forEach(function (name) {
     var ci = col(name);
@@ -1448,7 +1461,6 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
       try { sh.getRange(dest - 1, ci + 1).copyTo(sh.getRange(dest, ci + 1), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false); } catch (ef) { /* keep default format */ }
     }
   });
-  SpreadsheetApp.flush();
   PI_TIMES.w_formulas = (PI_TIMES.w_formulas || 0) + (Date.now() - tFormulas);
   return { uid: uid, mode: 'new row ' + dest };
 }
