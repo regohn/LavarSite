@@ -256,7 +256,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-31-2";
+const PAGE_VERSION = "2026-12-31-3";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -1102,6 +1102,11 @@ async function deleteUpload(uploadId, btn) {
   btn.disabled = false;
   reloadAll();
 }
+function markLocalStatus(uploadId, status) {
+  masterRows.forEach(x => { if (x.msgId === uploadId) x.status = status; });
+  Object.keys(mChat).forEach(k => ((mChat[k] && mChat[k].messages) || []).forEach(z => { if (z.msgId === uploadId) z.status = status; }));
+  feed.forEach(c => (c.messages || []).forEach(z => { if (z.msgId === uploadId) z.status = status; }));
+}
 const confirming = new Set();     // uploads whose Confirm is running (saving into the Delivery tab can take 1-2 minutes)
 async function confirmUpload(uploadId, decision, btn, note) {
   if (confirming.has(uploadId)) { toast("Still saving this one, please wait. Do not press it again.", 6000); return; }
@@ -1125,6 +1130,7 @@ async function confirmUpload(uploadId, decision, btn, note) {
     if (!r) r = { result: "error", error: "No answer from the server yet. Do not press Confirm again; reload this page in a minute and check the status." };
   }
   confirming.delete(uploadId);
+  if (r.result === "success") markLocalStatus(uploadId, decision === "confirm" ? "Saved" : "NeedsReview");   // the table is redrawn at once: show the new status now, not the old one until the reload is back
   if (r.result === "success" && decision === "confirm") api("inboxKickSaves", {}, 280000).catch(() => {});   // starts the Delivery write now (it runs in the background, nothing to wait for)
   if (r.result !== "success") toast(r.error || "Could not save.", 9000); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
   btn.disabled = false; btn.textContent = label; rerender(); reloadAll();
