@@ -126,6 +126,19 @@ function doPost(e) {
       }
     });
 
+    // New row: Created Date, POS Amount and POS Name are written as plain values (no formulas), looked up the same way as the Delivery Chat does.
+    if (!isUpdate) {
+      try {
+        const posBase = {};
+        const jorIdx = normalizedHeaders.indexOf("jor");
+        piPosValuesInto_(posBase, jorIdx > -1 ? rowData[jorIdx] : "");
+        ["createddate", "posamount", "posname"].forEach(function (nm) {
+          const ix = normalizedHeaders.indexOf(nm);
+          if (ix > -1 && posBase[nm] !== undefined && !rowData[ix]) rowData[ix] = posBase[nm];
+        });
+      } catch (ePos) { Logger.log("POS values for new row: " + ePos); }
+    }
+
     // Determine which row we're about to write to
     const destinationRow = isUpdate ? targetRow : (sheet.getLastRow() + 1);
 
@@ -173,8 +186,7 @@ function doPost(e) {
         Logger.log("Could not backfill " + columnLabel + " formula for row " + destinationRow + ": " + eFormula.message);
       }
     }
-    ensureFormulaColumn("createddate", "Created Date"); // Col Q
-    ensureFormulaColumn("posamount", "POS Amount");      // Col R
+    // Created Date (Q), POS Amount (R) and POS Name (S) are plain values now (written above), no formula is copied down.
 
     // Return UID for tracking
     let returnedUID = "unknown";

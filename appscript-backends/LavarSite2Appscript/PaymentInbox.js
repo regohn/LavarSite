@@ -897,6 +897,7 @@ function processInboxSafety() {
       if (now - t > 10 * 60 * 1000) { piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Queued' }); waiting = true; }
     }
     if (m.Status === 'Queued') waiting = true;
+    if (m.Status === 'Saving' && !CacheService.getScriptCache().get('pi_saving_' + m.MsgID)) piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'ReadyToConfirm' });   // a save that died: back to Ready after 10 minutes
   });
   if (waiting) processInbox();
 }
@@ -1010,7 +1011,7 @@ function piJoBasic_(jo) {
   var cache = CacheService.getScriptCache();
   var key = 'pi_jb2_' + jo;
   var hit = cache.get(key);
-  if (hit) { var h = JSON.parse(hit); return h.nf ? null : { jo: jo, customer: h.customer, amount: h.amount, created: h.created ? new Date(h.created) : null }; }
+  if (hit) { var h = JSON.parse(hit); return h.nf ? null : { jo: jo, customer: h.customer, amount: h.amount, created: h.created ? new Date(h.created) : null, posCreated: h.pc === undefined ? '' : h.pc, posName: h.pn === undefined ? '' : h.pn, posAmount: h.pa === undefined ? '' : h.pa }; }
 
   var c = piCombinedCols_();
   var jorL = piColLetter_(c.jor), markL = piColLetter_(c.mark);
@@ -1035,9 +1036,16 @@ function piJoBasic_(jo) {
     var amt = typeof at(c.amount) === 'number' ? at(c.amount) : parseFloat(String(at(c.amount)).replace(/[^0-9.\-]/g, ''));
     var created = at(c.created) === '' ? null : piSerialToDate_(at(c.created));
     out = { jo: jo, customer: name, amount: isNaN(amt) ? null : amt, created: created };
+    // the values the old Delivery formulas returned: Combined B (Created Date), E (POS Name) and L (POS Amount), as they are in Combined
+    try {
+      var rawB = Sheets.Spreadsheets.Values.get(PI_COMBINED_ID, 'Combined!B' + r, { valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER' }).values;
+      out.posCreated = rawB && rawB[0] && rawB[0][0] !== undefined ? rawB[0][0] : '';
+    } catch (eb) { out.posCreated = ''; }
+    out.posName = at(c.name);
+    out.posAmount = at(c.amount);
     break;
   }
-  cache.put(key, JSON.stringify(out ? { customer: out.customer, amount: out.amount, created: out.created ? out.created.toISOString() : '' } : { nf: 1 }), out ? 600 : 30);
+  cache.put(key, JSON.stringify(out ? { customer: out.customer, amount: out.amount, created: out.created ? out.created.toISOString() : '', pc: out.posCreated, pn: out.posName, pa: out.posAmount } : { nf: 1 }), out ? 600 : 30);
   return out;
 }
 
@@ -1355,6 +1363,16 @@ function piFlagText_(flags, type) {
 }
 
 /** Writes one payment for one JO. Fills the JO's existing delivery row when it has no payment yet; otherwise adds a new row with the service type chosen on the upload. */
+/** Puts the POS values of a JO into a new Delivery row object: Created Date, POS Amount, POS Name (what the old per-row formulas returned). */
+function piPosValuesInto_(base, jo) {
+  try {
+    var b = piJoBasic_(String(jo).replace(/^#/, '').trim());
+    if (!b) return;
+    if (b.posCreated !== '' && b.posCreated !== undefined) base.createddate = typeof b.posCreated === 'number' ? piSerialToDate_(b.posCreated) : b.posCreated;
+    if (b.posAmount !== '' && b.posAmount !== undefined) base.posamount = b.posAmount;
+    if (b.posName !== '' && b.posName !== undefined) base.posname = b.posName;
+  } catch (e) { Logger.log('piPosValuesInto_ ' + e); }
+}
 function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extraComment, serviceType) {
   var d = piDeliverySheet_();
   var sh = d.sheet, norm = d.norm;
@@ -1414,6 +1432,7 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     media: pictureUrls[0] || '', media2: pictureUrls[1] || '', media3: pictureUrls[2] || ''
   };
   for (var key in values) base[key] = values[key];
+  piPosValuesInto_(base, jo);
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
   var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
   if (refIdx > -1) sh.getRange(dest, refIdx + 1).setNumberFormat('@');
@@ -1422,15 +1441,11 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   var dnr = col('deliverednorequest');
   var tFormulas = Date.now();
   if (dnr > -1) sh.getRange(dest, dnr + 1).setFormula('=IF(K' + dest + '="Delivery",IF(COUNTIFS(PickupReq!N:N,A' + dest + ')=0,"no request",""),"")');
+  // Created Date (Q), POS Amount (R) and POS Name (S) are plain values now (piPosValuesInto_), no formula is copied down.
   ['createddate', 'posamount'].forEach(function (name) {
     var ci = col(name);
-    if (ci > -1) {
-      var target = sh.getRange(dest, ci + 1);
-      if (!target.getFormula()) {
-        var src = sh.getRange(2, ci + 1);
-        var srcF = src.getFormula();
-        if (srcF && !/^=\s*arrayformula\s*\(/i.test(srcF)) src.copyTo(target);      // an array formula in row 2 already fills every row: never copy it down
-      }
+    if (ci > -1 && dest > 2) {
+      try { sh.getRange(dest - 1, ci + 1).copyTo(sh.getRange(dest, ci + 1), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false); } catch (ef) { /* keep default format */ }
     }
   });
   SpreadsheetApp.flush();
@@ -1904,12 +1919,18 @@ function piConfirm_(p, sess) {
     }
 
     var confirmStart = confirmT0;
-    var res = piSave_(rows.sheet, m, sess.name, false);
+    // "Saving" is set on the server first, so the Confirm button cannot come back (for anyone, on any page) while the write runs.
+    piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'Saving' });
+    try { CacheService.getScriptCache().put('pi_saving_' + m.MsgID, '1', 600); } catch (ec) { /* the safety job resets by age */ }
+    var res;
+    try { res = piSave_(rows.sheet, m, sess.name, false); }
+    catch (saveErr) { piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'ReadyToConfirm' }); throw saveErr; }
     var tmText = '';
     PI_TIMES.save_total = Date.now() - confirmStart - (PI_TIMES.lock_wait || 0) - (PI_TIMES.read_messages || 0);
     try { tmText = '\n(Confirm took ' + Math.round((Date.now() - confirmStart) / 1000) + ' s' + Object.keys(PI_TIMES).map(function (k) { return ', ' + k + ' ' + Math.round(PI_TIMES[k] / 1000) + ' s'; }).join('') + ')'; } catch (te) { tmText = ''; }
     if (!res.ok) {
       if (res.review) piFinish_(rows.sheet, m, 'Rejected', res.text, {});
+      else piUpdateCells_(rows.sheet, PI_MSG_HEADERS, m._row, { Status: 'ReadyToConfirm' });
       return { result: 'error', error: res.text };
     }
     var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
