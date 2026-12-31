@@ -629,6 +629,7 @@ function piCounts_(sess, p) {
 /** Admin, read only: the newest rows of the Delivery tab that were NOT created or updated by this chat tool (Tool Name is not "Delivery Upload Tool"). */
 function piMasterHistory_(p, sess) {
   if (sess.userType !== 'admin') return { result: 'error', error: 'Admins only.' };
+  if (dmOn_()) return dmMasterHistory_();
   var LIMIT = 1500;
   var id = PropertiesService.getScriptProperties().getProperty('key');
   var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
@@ -1062,6 +1063,7 @@ function piLookupJo_(jo) {
 function piDupCheck_(ref, ownJos) {
   // Same lookup delivery.html uses ("Already used" message). 000000 is the allowed placeholder.
   if (!ref || ref === '000000') return null;
+  if (dmOn_()) return dmDupCheck_(ref, ownJos);
   var sbDup = piSbDupRef_(ref, ownJos);        // a save that is still waiting to be copied into the Delivery tab
   if (sbDup) return sbDup;
   try {
@@ -1333,6 +1335,7 @@ function piFindDeliveryRow_(d, jo) {
 
 /** What the Delivery tab says about this JO: is there a delivery record, who delivered, when, and which payment ref it already has. */
 function piDeliveryInfo_(jo) {
+  if (dmOn_()) return dmDeliveryInfo_(jo);
   var out = { exists: false, staff: '', when: '', ref: '' };
   try {
     var id = PropertiesService.getScriptProperties().getProperty('key');
@@ -1365,6 +1368,7 @@ function piDeliveryInfo_(jo) {
 }
 
 function piExistingRef_(jo) {
+  if (dmOn_()) return dmExistingRef_(jo);
   try {
     var d = piDeliverySheet_();
     var row = piFindDeliveryRow_(d, jo);
@@ -1582,6 +1586,7 @@ function piPortalPaidSet_() {
 
 /** JO -> payment ref already on its Delivery tab row (only JOs that have one). */
 function piDeliveryRefMap_() {
+  if (dmOn_()) return dmRefMap_();
   var map = {};
   try {
     var id = PropertiesService.getScriptProperties().getProperty('key');
@@ -1601,6 +1606,7 @@ function piDeliveryRefMap_() {
 
 /** JOs whose own Delivery row already holds a payment screenshot. */
 function piDeliveryPicSet_() {
+  if (dmOn_()) return dmPicSet_();
   var set = {};
   try {
     var id = PropertiesService.getScriptProperties().getProperty('key');
@@ -1810,6 +1816,7 @@ function piAssocSave_(p, sess) {
  *  lookup web app that reads the whole tab. Same answer shape as piDupCheck_. Falls back to piDupCheck_ when the read fails. */
 function piDupCheckFast_(ref, ownJos) {
   if (!ref || ref === '000000') return null;
+  if (dmOn_()) return dmDupCheck_(ref, ownJos);
   var sbDup = piSbDupRef_(ref, ownJos);        // a save that is still waiting to be copied into the Delivery tab
   if (sbDup) return sbDup;
   try {
@@ -1871,6 +1878,7 @@ function piAssociate_(ref, jo) {
 
 /** Saves a confirmed / approved upload. Returns { ok, text }. Caller must hold the script lock. */
 function piSave_(sh, m, who, viaReview) {
+  if (dmOn_()) return dmSaveUpload_(sh, m, who, viaReview);      // one direction: Supabase first (DeliveryMain.js)
   var payments = JSON.parse(m.Payments || '[]');
   var flags = JSON.parse(m.Flags || '[]');
   piHealExtraJos_(sh, m);                          // a list Sheets turned into a number is restored before anything is attached
@@ -1969,6 +1977,20 @@ function piConfirm_(p, sess) {
         sumLines.push('JO ' + josNow[0] + ' \u00b7 ' + (pay.noPay ? piPayLabel_(pay.paymentType) : pay.ref + ' \u00b7 ' + piPeso_(pay.amount)));
       });
     } catch (es) { sumLines = []; }
+    if (dmOn_()) {                       // one direction: save to Supabase deliveries; the timer writes the Delivery tab (DeliveryMain.js)
+      var dr = piTime_('dm_save', function () { return dmSaveUpload_(rows.sheet, m, sess.name, false); });
+      if (dr.ok) {
+        piFinish_(rows.sheet, m, 'Saved', dr.text + '\nConfirmed by ' + sess.name + onBehalf + '.\nSaved in the database. The Delivery tab copy follows within about 2 minutes.', { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: dr.uid });
+        return { result: 'success', status: 'Saved' };
+      }
+      if (dr.retry) {                    // Supabase is down: wait for it, never write the tab first
+        dmQueueRetry_(m, sess.name);
+        piFinish_(rows.sheet, m, 'Saving', 'The database did not answer. Your Confirm is kept and is retried every 2 minutes. This upload shows Saved when the database has it. Do not press Confirm again.', { ConfirmedBy: sess.name, ConfirmedAt: now });
+        return { result: 'success', status: 'Saving' };
+      }
+      piFinish_(rows.sheet, m, 'Rejected', dr.text, {});
+      return { result: 'error', error: dr.text };
+    }
     var viaSb = false;
     if (piSbEnabled_()) {              // Supabase first: the timer copies it into the Delivery tab in a batch (SupabaseSaves.js)
       var sb = piTime_('sb_insert', function () { return piSbQueueSave_(rows.sheet, m, sess.name); });
@@ -2094,6 +2116,11 @@ function piUndoConfirm_(p, sess) {
     if (String(m.Status) !== 'Saved') return { result: 'error', error: 'This upload is ' + m.Status + ', not Saved.' };
     var at = new Date(m.ConfirmedAt).getTime();
     if (!at || Date.now() - at > 6 * 3600 * 1000) return { result: 'error', error: 'Undo only works for a Confirm made in the last 6 hours.' };
+    if (dmOn_()) {                                           // one direction: the rows this Confirm made are removed in Supabase, the timer removes them from the tab
+      var dmU = dmUndo_(m);
+      if (dmU.result === 'success') piFinish_(rows.sheet, m, 'ReadyToConfirm', 'Undone by ' + sess.name + ' (testing). The Delivery rows of this Confirm are removed. Please confirm again.', { DeliveryUID: '', ConfirmedBy: '', ConfirmedAt: '' });
+      return dmU;
+    }
     var sbUndo = piSbUndoWaiting_(m);       // still waiting in Supabase: just cancel it, nothing is in the sheet
     if (sbUndo) {
       if (sbUndo.result === 'success') piFinish_(rows.sheet, m, 'ReadyToConfirm', 'Undone by ' + sess.name + ' (testing). It had not reached the Delivery tab yet. Please confirm again.', { DeliveryUID: '', ConfirmedBy: '', ConfirmedAt: '' });
@@ -2669,6 +2696,7 @@ function piRefVerifyAll_(onRow, onlyWho, idxOpt, idsOnly) {
 }
 // ref -> JO for every Delivery-tab row that holds a ref (written by the chat or by the older tool)
 function piDeliveryRefToJo_() {
+  if (dmOn_()) return dmRefToJo_();
   var map = {};
   try {
     var id = PropertiesService.getScriptProperties().getProperty('key');
@@ -3097,6 +3125,7 @@ function piAppDeliveryFor_(p) {
   if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
   var jo = String(piParseJos_(p.jo)[0] || '');
   if (!jo) return { ok: false, error: 'Missing JO.' };
+  if (dmOn_()) return dmAppDeliveryFor_(jo);
   var d = piDeliverySheet_();
   var sh = d.sheet, norm = d.norm, jorIdx = norm.indexOf('jor'); if (jorIdx < 0) jorIdx = 0;
   var last = sh.getLastRow();
