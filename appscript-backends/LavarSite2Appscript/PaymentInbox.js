@@ -1428,7 +1428,8 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
       var target = sh.getRange(dest, ci + 1);
       if (!target.getFormula()) {
         var src = sh.getRange(2, ci + 1);
-        if (src.getFormula()) src.copyTo(target);
+        var srcF = src.getFormula();
+        if (srcF && !/^=\s*arrayformula\s*\(/i.test(srcF)) src.copyTo(target);      // an array formula in row 2 already fills every row: never copy it down
       }
     }
   });
