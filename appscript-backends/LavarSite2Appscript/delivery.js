@@ -18,8 +18,8 @@ function doPost(e) {
     return analyzeGcashScreenshot(e.parameter.base64Data, e.parameter.mimeType);
   }
 
-  // Payment Inbox (paymentinbox.html): every action that starts with "inbox" is handled in PaymentInbox.js
-  if (String(e.parameter.action || '').indexOf('inbox') === 0 || e.parameter.action === 'appMaster') {
+  // Payment Inbox (paymentinbox.html): every action that starts with "inbox", and the shop app's keyed "app..." actions, is handled in PaymentInbox.js
+  if (/^(inbox|app[A-Z])/.test(String(e.parameter.action || ''))) {
     return paymentInboxPost_(e);
   }
 
