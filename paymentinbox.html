@@ -256,7 +256,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-31-3";
+const PAGE_VERSION = "2026-12-31-4";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -785,6 +785,7 @@ function postHtml(c, pend) {
       if (m.extraJos) html += `<div class="txt"><b>Also associated:</b> JO ${esc(String(m.extraJos).replace(/,/g, ", "))}</div>`;
       if (m.adminComments) html += `<div class="txt" style="white-space:pre-wrap"><b>Admin comments:</b> ${esc(m.adminComments)}</div>`;
       if (session && session.userType === "admin" && c.chatId) html += `<div class="acm" style="margin-top:4px;display:flex;gap:4px"><input type="text" class="acin" data-acin="${esc(m.msgId)}" placeholder="Admin comment…" maxlength="500" style="flex:1;min-width:0;font-size:12px;padding:4px 6px"><button class="ghost small" data-acsave="${esc(m.msgId)}">Add comment</button></div>`;
+      if (session && session.userType === "admin" && c.chatId && m.status === "Saved") html += `<div style="margin-top:4px"><button class="ghost small" data-undo="${esc(m.msgId)}|${esc(String(m.jos))}" style="color:#c0392b;border-color:#c0392b">Undo confirm (testing)</button></div>`;
       if (m.status !== "Saved") html += `<div style="margin-top:4px"><span class="chip ${esc(m.status)}">${esc(STATUS_LABEL[m.status] || m.status)}</span></div>`;
       lastUp = m.status;
       if (m.status === "ReadyToConfirm") {
@@ -823,6 +824,14 @@ function postHtml(c, pend) {
   return html;
 }
 
+async function undoConfirm(arg, btn) {
+  const parts = arg.split("|");
+  if (!confirm("Undo the Confirm of JO " + parts[1].replace(/,/g, ", ") + "?\n\nThis deletes the Delivery row that the Confirm created and puts the upload back to Confirm. It cannot be undone. For testing only.")) return;
+  btn.disabled = true; toast("Undoing… the sheet takes up to a minute.", 8000);
+  const r = await api("inboxUndoConfirm", { uploadId: parts[0] }, 280000).catch(() => ({ result: "error", error: "No answer. Reload the page in a minute and check the status." }));
+  if (r.result !== "success") toast(r.error || "Could not undo.", 10000); else toast("Undone. It is back to Confirm.");
+  btn.disabled = false; reloadAll();
+}
 async function adminComment(id, box) {
   const inp = box.querySelector('[data-acin="' + id + '"]'); const text = inp ? inp.value.trim() : "";
   if (!text) { toast("Type a comment first."); return; }
@@ -840,6 +849,7 @@ function wireActions(box) {
   box.querySelectorAll("[data-admrev]").forEach(b => b.onclick = () => adrOpen(b.dataset.admrev, b.dataset.admjos));
   box.querySelectorAll("[data-apre]").forEach(b => b.onclick = () => apreOpen(b.dataset.apre, b.dataset.apcust));
   box.querySelectorAll("[data-acsave]").forEach(b => b.onclick = (e) => { e.stopPropagation(); adminComment(b.dataset.acsave, box); });
+  box.querySelectorAll("[data-undo]").forEach(b => b.onclick = (e) => { e.stopPropagation(); undoConfirm(b.dataset.undo, b); });
   box.querySelectorAll("[data-acin]").forEach(b => { b.onclick = (e) => e.stopPropagation(); b.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") adminComment(b.dataset.acin, box); }; });
   box.querySelectorAll("[data-prm]").forEach(b => b.onclick = async () => { await db.del(b.dataset.prm); updateBanner(); renderFeed(); });
   box.querySelectorAll("[data-ok]").forEach(b => b.onclick = () => confirmUpload(b.dataset.ok, "confirm", b));
