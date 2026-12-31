@@ -92,7 +92,8 @@ var DS_COLS = {
 // ------------------------------------------------------------------
 function dsOn_() {
   var P = PropertiesService.getScriptProperties();
-  return !!(P.getProperty('SUPABASE_URL') && P.getProperty('SUPABASE_SERVICE_KEY')) && P.getProperty('ds_off') !== '1';
+  // dm_on = 1 (DeliveryMain.js, one direction): nothing is ever copied from the tab to Supabase again, so every sheet->Supabase path below is inert
+  return !!(P.getProperty('SUPABASE_URL') && P.getProperty('SUPABASE_SERVICE_KEY')) && P.getProperty('ds_off') !== '1' && P.getProperty('dm_on') !== '1';
 }
 function dsHeader_(d) { return { norm: d.norm, raw: d.headers }; }
 function dsDay_() { return Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd'); }
@@ -195,7 +196,7 @@ function dsReadSheet_() {
 
 /** All Supabase rows (paged by offset). { rows: {uid: rec}, n } */
 function dsReadSb_() {
-  var cols = Object.keys(DS_COLS).concat(['legacy_row_key']).join(','), out = { rows: {}, n: 0 }, off = 0;
+  var cols = Object.keys(DS_COLS).concat(['legacy_row_key', 'sheet_state']).join(','), out = { rows: {}, n: 0 }, off = 0;
   while (true) {
     var r = piSbCall_('get', DS_TABLE + '?select=' + cols + '&order=id.asc&limit=1000&offset=' + off);
     if (r.code !== 200 || !Array.isArray(r.data)) throw new Error('read deliveries ' + r.code + ': ' + String(r.text).slice(0, 200));
@@ -227,6 +228,7 @@ function dsCompare_(sheet, sb) {
   Object.keys(sheet.rows).forEach(function (uid) {
     var a = sheet.rows[uid], b = sb.rows[uid];
     if (!b) { res.missing.push(uid); return; }
+    if (b.sheet_state && b.sheet_state !== 'synced') return;          // marked for the tab: the timer has not written it yet
     var bad = false;
     for (var col in DS_COLS) {
       if (dsCmpVal_(DS_COLS[col], a[col]) !== dsCmpVal_(DS_COLS[col], b[col])) {
@@ -236,7 +238,7 @@ function dsCompare_(sheet, sb) {
     }
     if (bad) res.different.push(uid);
   });
-  Object.keys(sb.rows).forEach(function (uid) { if (!sheet.rows[uid]) res.extra.push(uid); });
+  Object.keys(sb.rows).forEach(function (uid) { if (!sheet.rows[uid] && (!sb.rows[uid].sheet_state || sb.rows[uid].sheet_state === 'synced')) res.extra.push(uid); });
   return res;
 }
 
@@ -272,6 +274,7 @@ function dsAudit() {
 
 /** One-time copy of the history. Safe to re-run (upsert by unique id). Then checks the sheet against Supabase. */
 function dsCopyHistory() {
+  if (PropertiesService.getScriptProperties().getProperty('dm_on') === '1') throw new Error('dm_on is 1: Supabase is the main record. This copy would overwrite newer Supabase rows with the tab. Not run.');
   if (!dsOn_()) throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_KEY in Script Properties first (and ds_off must not be 1).');
   var t0 = Date.now(), s = dsReadSheet_();
   var recs = Object.keys(s.rows).map(function (u) { return s.rows[u]; });
@@ -302,8 +305,17 @@ function dsNightlyCompare() {
     var s = dsReadSheet_(), sb = dsReadSb_();
     var cmp = dsCompare_(s, sb);
     var clean = !cmp.missing.length && !cmp.extra.length && !cmp.different.length;
-    var repaired = false, repairNote = '';
-    if (!clean && dsOn_()) {
+    var repaired = false, repairNote = '', dm = dmOn_();
+    if (!clean && dm) {            // one direction: Supabase is right. Only the TAB is fixed, and only when Script Property dm_repair_tab = 1. deliveries is never written or deleted from here.
+      if (P.getProperty('dm_repair_tab') === '1') {
+        try {
+          var items = cmp.extra.concat(cmp.different).map(function (u) { return { rec: sb.rows[u], state: 'pending_update', dirty: null }; });
+          if (items.length) dmWriteSheet_(items);
+          repaired = true;
+        } catch (er2) { repairNote = ' Tab repair failed: ' + er2; }
+      }
+    }
+    if (!clean && !dm && dsOn_()) {
       try {
         var fix = cmp.missing.concat(cmp.different).map(function (u) { return s.rows[u]; });
         if (fix.length) dsUpsert_(fix);
@@ -321,11 +333,11 @@ function dsNightlyCompare() {
       different: cmp.different.length, repaired: repaired, clean: clean, secs: secs, details: details }], 'return=minimal');
     dsStat_('compare', secs, cmp.sheetRows);
     if (!clean) {
-      var body = 'The Delivery tab and Supabase (public.deliveries) did not match tonight.\n\nSheet rows ' + cmp.sheetRows + ', Supabase rows ' + cmp.sbRows +
+      var body = (dm ? 'ONE DIRECTION: Supabase is the main record. "Missing in Supabase" below means rows that exist only in the tab (hand edits or a writer that is not moved yet); they are not deleted. "Only in Supabase" and "Different" are rows the tab lacks or has wrong.\n\n' : '') + 'The Delivery tab and Supabase (public.deliveries) did not match tonight.\n\nSheet rows ' + cmp.sheetRows + ', Supabase rows ' + cmp.sbRows +
         '\nMissing in Supabase: ' + cmp.missing.length + '\nOnly in Supabase: ' + cmp.extra.length + '\nDifferent: ' + cmp.different.length +
         '\nBy column: ' + JSON.stringify(cmp.byCol) + '\n\nExamples:\n' + cmp.samples.map(function (x) { return x.jo + ' ' + x.col + ': sheet "' + x.sheet + '" / Supabase "' + x.sb + '"'; }).join('\n') +
-        '\n\n' + (repaired ? 'Supabase was repaired from the sheet.' : 'Supabase was NOT repaired' + (dsOn_() ? '.' : ' (ds_off is on).')) + repairNote +
-        '\nThe Delivery tab is still the main record. A night with differences does not count toward the 3 clean days.';
+        '\n\n' + (dm ? (repaired ? 'The tab was repaired from Supabase.' : 'Nothing was repaired (Script Property dm_repair_tab is not 1).') : (repaired ? 'Supabase was repaired from the sheet.' : 'Supabase was NOT repaired' + (dsOn_() ? '.' : ' (ds_off is on).'))) + repairNote +
+        (dm ? '' : '\nThe Delivery tab is still the main record. A night with differences does not count toward the 3 clean days.');
       MailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'Lavar: Delivery tab vs Supabase had differences', body);
     }
   } catch (err) {

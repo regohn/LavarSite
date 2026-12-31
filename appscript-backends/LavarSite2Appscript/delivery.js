@@ -66,7 +66,7 @@ function doPost(e) {
     const uidColIndex = normalizedHeaders.indexOf("uniqueid");
 
     let targetRow = null;
-    if (uidColIndex > -1 && uidParam) {
+    if (uidColIndex > -1 && uidParam && !dmOn_()) {          // one direction: the tab is not read to decide new or update
       const uidValues = sheet.getRange(2, uidColIndex + 1, sheet.getLastRow() - 1).getValues();
       for (let i = 0; i < uidValues.length; i++) {
         const cellVal = uidValues[i][0];
@@ -137,6 +137,14 @@ function doPost(e) {
           if (ix > -1 && posBase[nm] !== undefined && !rowData[ix]) rowData[ix] = posBase[nm];
         });
       } catch (ePos) { Logger.log("POS values for new row: " + ePos); }
+    }
+
+    // One direction (DeliveryMain.js): the row is saved to Supabase and the timer writes the tab. Nothing below touches the sheet.
+    if (dmOn_()) {
+      const saved = dmSaveFormRow_(rowData, headers);
+      return ContentService.createTextOutput(
+        JSON.stringify({ result: "success", updated: !saved.inserted, unique_id: saved.uid })
+      ).setMimeType(ContentService.MimeType.JSON);
     }
 
     // Determine which row we're about to write to
