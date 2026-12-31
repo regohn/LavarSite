@@ -1385,7 +1385,7 @@ function piPosValuesInto_(base, jo) {
   } catch (e) { Logger.log('piPosValuesInto_ ' + e); }
 }
 function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extraComment, serviceType) {
-  var d = piDeliverySheet_();
+  var d = piTime_('w_open', function () { return piDeliverySheet_(); });
   var sh = d.sheet, norm = d.norm;
   var col = function (name) { return norm.indexOf(name); };
   var row = piTime_('w_findrow', function () { return piFindDeliveryRow_(d, jo); });
@@ -1443,12 +1443,12 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
     media: pictureUrls[0] || '', media2: pictureUrls[1] || '', media3: pictureUrls[2] || ''
   };
   for (var key in values) base[key] = values[key];
-  piPosValuesInto_(base, jo);
-  var noReq = piNoRequestValue_(jo, base.servicetype);          // column M as a plain value: no formula to recalculate; null = could not read, formula is used instead
+  piTime_('w_posvalues', function () { piPosValuesInto_(base, jo); });
+  var noReq = piTime_('w_norequest', function () { return piNoRequestValue_(jo, base.servicetype); });          // column M as a plain value: no formula to recalculate; null = could not read, formula is used instead
   if (noReq !== null) base.deliverednorequest = noReq;
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
   var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
-  if (refIdx > -1) sh.getRange(dest, refIdx + 1).setNumberFormat('@');
+  if (refIdx > -1) piTime_('w_numformat', function () { sh.getRange(dest, refIdx + 1).setNumberFormat('@'); });
   piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); });
 
   var dnr = col('deliverednorequest');
@@ -1946,7 +1946,9 @@ function piConfirm_(p, sess) {
       return { result: 'error', error: res.text };
     }
     var onBehalf = sess.userType === 'admin' && String(m.Sender || '') && String(m.Sender) !== String(sess.name) ? ' for ' + m.Sender : '';
+    var tFin = Date.now();
     piFinish_(rows.sheet, m, 'Saved', res.text + '\nConfirmed by ' + sess.name + onBehalf + '.' + tmText, { ConfirmedBy: sess.name, ConfirmedAt: now, DeliveryUID: res.uid });
+    try { Logger.log('Confirm finish step ' + Math.round((Date.now() - tFin) / 1000) + ' s, total ' + Math.round((Date.now() - confirmStart) / 1000) + ' s'); } catch (el) { /* log only */ }
     return { result: 'success', status: 'Saved' };
   } finally {
     PI_LOCK_HELD = false;
