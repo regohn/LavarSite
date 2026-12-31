@@ -245,6 +245,7 @@ function piMaster_(p, sess) {
   var chats = {};
   piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
   var rows = [];
+  var sbWait = piSbWaitingInfo_().waiting;            // saves in Supabase that are not in the Delivery tab yet
   var diag = { msgRows: 0, uploads: 0, noChat: 0, deleted: 0, chats: Object.keys(chats).length };
   piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
     diag.msgRows++;
@@ -260,7 +261,7 @@ function piMaster_(p, sess) {
     rows.push({ msgId: m.MsgID, chatId: m.ChatID, time: piIso_(m.Time), uploader: who, userType: types[who] || 'staff',
       jos: String(m.JOs), customer: String(m.Customer || c.Customer || ''), ref: pay ? String(pay.ref || '') : '',
       amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: String(m.PaymentType || (pay ? pay.paymentType : '') || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || (pay ? pay.paymentType : '') || '')),
-      serviceType: String(m.ServiceType || ''), status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''),
+      serviceType: String(m.ServiceType || ''), status: String(m.Status || ''), confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''), sheetWait: !!sbWait[String(m.MsgID)],
       pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [] });
   });
   rows.sort(function (a, b) { return a.time < b.time ? 1 : -1; });
@@ -1061,6 +1062,8 @@ function piLookupJo_(jo) {
 function piDupCheck_(ref, ownJos) {
   // Same lookup delivery.html uses ("Already used" message). 000000 is the allowed placeholder.
   if (!ref || ref === '000000') return null;
+  var sbDup = piSbDupRef_(ref, ownJos);        // a save that is still waiting to be copied into the Delivery tab
+  if (sbDup) return sbDup;
   try {
     var r = UrlFetchApp.fetch(PI_LOOKUP_URL + '?action=lookupGcashDetails&gcashRef=' + encodeURIComponent(ref), { muteHttpExceptions: true });
     var d = JSON.parse(r.getContentText());
@@ -1339,15 +1342,25 @@ function piDeliveryInfo_(jo) {
     var col = Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!' + L(jorIdx) + '2:' + L(jorIdx)).values || [];
     var r = -1;
     for (var i = 0; i < col.length; i++) if (col[i][0] !== undefined && String(col[i][0]).trim() === String(jo).trim()) { r = i + 2; break; }
-    if (r < 0) return out;
-    var row = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!A' + r + ':' + L(hdr.length - 1) + r).values || [[]])[0];
-    var at = function (name) { var k = hdr.indexOf(name); return k > -1 && row[k] !== undefined ? String(row[k]).trim() : ''; };
-    out.exists = true;
-    out.staff = at('deliverystaff');
-    out.when = at('deliverytimestamp') || at('timestamp');
-    out.ref = at('gcashinfo');
-    out.paymentType = at('paymenttype');
+    if (r >= 0) {
+      var row = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!A' + r + ':' + L(hdr.length - 1) + r).values || [[]])[0];
+      var at = function (name) { var k = hdr.indexOf(name); return k > -1 && row[k] !== undefined ? String(row[k]).trim() : ''; };
+      out.exists = true;
+      out.staff = at('deliverystaff');
+      out.when = at('deliverytimestamp') || at('timestamp');
+      out.ref = at('gcashinfo');
+      out.paymentType = at('paymenttype');
+    }
   } catch (e) { Logger.log('piDeliveryInfo_ error: ' + e); out.error = String(e); }
+  // a payment saved in Supabase that the timer has not copied into the Delivery tab yet
+  try {
+    piSbWaitingForJo_(jo).forEach(function (w) {
+      out.exists = true;
+      if (!out.staff) out.staff = w.who || '';
+      if (!out.ref && w.ref) out.ref = w.ref;
+      if (!out.paymentType) out.paymentType = w.payment_type || '';
+    });
+  } catch (e2) { Logger.log('piDeliveryInfo_ sb ' + e2); }
   return out;
 }
 
@@ -1580,6 +1593,7 @@ function piDeliveryRefMap_() {
       if (jo && ref && !/^NOREF/i.test(ref)) map[jo] = ref;
     });
   } catch (e) { Logger.log('piDeliveryRefMap_ ' + e); }
+  try { piSbRefMap_(map); } catch (e2) { Logger.log('piDeliveryRefMap_ sb ' + e2); }
   return map;
 }
 
@@ -1794,6 +1808,8 @@ function piAssocSave_(p, sess) {
  *  lookup web app that reads the whole tab. Same answer shape as piDupCheck_. Falls back to piDupCheck_ when the read fails. */
 function piDupCheckFast_(ref, ownJos) {
   if (!ref || ref === '000000') return null;
+  var sbDup = piSbDupRef_(ref, ownJos);        // a save that is still waiting to be copied into the Delivery tab
+  if (sbDup) return sbDup;
   try {
     var id = PropertiesService.getScriptProperties().getProperty('key');
     var hdr = (Sheets.Spreadsheets.Values.get(id, PI_TAB_DELIVERY + '!1:1').values || [[]])[0].map(piNorm_);
@@ -1950,8 +1966,18 @@ function piConfirm_(p, sess) {
         sumLines.push('JO ' + josNow[0] + ' \u00b7 ' + (pay.noPay ? piPayLabel_(pay.paymentType) : pay.ref + ' \u00b7 ' + piPeso_(pay.amount)));
       });
     } catch (es) { sumLines = []; }
-    piQueueSave_({ id: String(m.MsgID), who: sess.name, at: Date.now() });
-    piFinish_(rows.sheet, m, 'Saved', 'Saved.\n' + sumLines.join('\n') + '\nConfirmed by ' + sess.name + onBehalf + '.\nThe Delivery row is being written, this can take up to a minute. A message appears here when it is done.',
+    var viaSb = false;
+    if (piSbEnabled_()) {              // Supabase first: the timer copies it into the Delivery tab in a batch (SupabaseSaves.js)
+      var sb = piTime_('sb_insert', function () { return piSbQueueSave_(rows.sheet, m, sess.name); });
+      if (sb.dup) {
+        var dtext = 'Ref ' + (JSON.parse(m.Payments || '[]')[0] || {}).ref + ' was just used on JO ' + sb.dup.jor + '. Upload not allowed. Nothing was saved.';
+        piFinish_(rows.sheet, m, 'Rejected', dtext, {});
+        return { result: 'error', error: dtext };
+      }
+      viaSb = !!sb.ok;
+    }
+    if (!viaSb) piQueueSave_({ id: String(m.MsgID), who: sess.name, at: Date.now() });      // no Supabase, or it failed: the old way
+    piFinish_(rows.sheet, m, 'Saved', 'Saved.\n' + sumLines.join('\n') + '\nConfirmed by ' + sess.name + onBehalf + '.\n' + (viaSb ? 'The Delivery row is added to the Delivery tab within about 2 minutes. A message appears here when it is done.' : 'The Delivery row is being written, this can take up to a minute. A message appears here when it is done.'),
       { ConfirmedBy: sess.name, ConfirmedAt: now });
     return { result: 'success', status: 'Saved' };
   } finally {
@@ -2065,6 +2091,11 @@ function piUndoConfirm_(p, sess) {
     if (String(m.Status) !== 'Saved') return { result: 'error', error: 'This upload is ' + m.Status + ', not Saved.' };
     var at = new Date(m.ConfirmedAt).getTime();
     if (!at || Date.now() - at > 6 * 3600 * 1000) return { result: 'error', error: 'Undo only works for a Confirm made in the last 6 hours.' };
+    var sbUndo = piSbUndoWaiting_(m);       // still waiting in Supabase: just cancel it, nothing is in the sheet
+    if (sbUndo) {
+      if (sbUndo.result === 'success') piFinish_(rows.sheet, m, 'ReadyToConfirm', 'Undone by ' + sess.name + ' (testing). It had not reached the Delivery tab yet. Please confirm again.', { DeliveryUID: '', ConfirmedBy: '', ConfirmedAt: '' });
+      return sbUndo;
+    }
     if (piReadSaveQueue_().some(function (j) { return j.id === String(m.MsgID); })) return { result: 'error', error: 'The Delivery row is still being written. Wait for the "Delivery tab updated" line, then try again.' };
     uids = String(m.DeliveryUID || '').split(',').map(function (x) { return x.trim(); }).filter(String);
     if (!uids.length) return { result: 'error', error: 'This upload has no Delivery row to undo.' };
@@ -2286,14 +2317,19 @@ function inboxDailyEmail() {
     if (m.Status === 'ReadyToConfirm') { try { return JSON.parse(m.Flags || '[]').some(function (f) { return f.type === 'NotConfirmed'; }); } catch (e) { return false; } }
     return false;
   });
-  if (!items.length) return;
+  var sbw = piSbWaitingInfo_();
+  var sbLines = [];
+  if (sbw.oldestMin > 30) sbLines.push('- ' + Object.keys(sbw.waiting).length + ' save(s) have waited ' + sbw.oldestMin + ' minutes to be copied into the Delivery tab (timer piSbCopyToSheet may have stopped).');
+  if (sbw.failed.length) sbLines.push('- ' + sbw.failed.length + ' save(s) FAILED to copy into the Delivery tab (Supabase table delivery_chat_saves, status failed).');
+  if (!items.length && !sbLines.length) return;
   var to = PropertiesService.getScriptProperties().getProperty('APPROVAL_EMAIL_ADDRESS');
   if (!to) { Logger.log('inboxDailyEmail: Script Property APPROVAL_EMAIL_ADDRESS is not set.'); return; }
   var lines = items.map(function (m) {
     var label = m.Status === 'ReadyToConfirm' ? 'NOT CONFIRMED' : (m.Status === 'NeedsReview' ? 'NEEDS REVIEW' : 'FAILED');
     return '- ' + label + ' \u00b7 JO ' + m.JOs + ' \u00b7 ' + m.Sender + ' \u00b7 ' + piIso_(m.Time);
   });
-  MailApp.sendEmail(to, 'Payment Inbox: ' + items.length + ' item(s) need you', lines.join('\n') + '\n\nOpen the Payment Inbox review list in the Payments Portal to decide.');
+  lines = lines.concat(sbLines);
+  MailApp.sendEmail(to, 'Payment Inbox: ' + (items.length + sbLines.length) + ' item(s) need you', lines.join('\n') + '\n\nOpen the Payment Inbox review list in the Payments Portal to decide.');
 }
 
 // ------------------------------------------------------------------
@@ -3072,6 +3108,17 @@ function piAppDeliveryFor_(p) {
         validated: false, servicetype: at(r, 'servicetype'), staff: at(r, 'deliverystaff') });
     });
   }
+  // payments saved in Supabase that are not in the Delivery tab yet
+  try {
+    piSbWaitingForJo_(jo).forEach(function (w) {
+      var wref = String(w.ref || ''), noRef = !wref || /^NOREF/i.test(wref);
+      var wv = w.vals || {}, wp = wv.pay || {};
+      var blank = rows.filter(function (r) { return !r.hasRef; })[0];
+      var item = { ref: wref, paymentType: String(w.payment_type || ''), amount: String(w.amount || ''), date: String(wp.transactionDate || ''), hasPicture: !!(wv.pictureUrls && wv.pictureUrls.length),
+        hasRef: !noRef, validated: false, servicetype: String(wv.svc || ''), staff: String(w.who || ''), pending: true };
+      if (blank && !noRef) { for (var ik in item) blank[ik] = item[ik]; } else rows.push(item);
+    });
+  } catch (esb) { Logger.log('appDeliveryFor sb ' + esb); }
   // "validated" = the ref matches the raw GCash / bank data
   try {
     var idx = null;
