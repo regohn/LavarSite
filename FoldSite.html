@@ -353,11 +353,12 @@ function loadData() {
         th.textContent = header;
         headerRow.appendChild(th);
       });
+      const thP = document.createElement("th"); thP.textContent = "Photos"; headerRow.appendChild(thP);
 
       if (data.rows.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = headers.length;
+        td.colSpan = headers.length + 1;
         td.textContent = "No data for this date.";
         tr.appendChild(td);
         tableBody.appendChild(tr);
@@ -377,6 +378,7 @@ function loadData() {
           }
           tr.appendChild(td);
         });
+        tr.appendChild(photoCell(row));
         tableBody.appendChild(tr);
       });
     }
@@ -413,7 +415,7 @@ function loadData() {
       if (filteredRows.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = headers.length;
+        td.colSpan = headers.length + 1;
         td.textContent = "No matching data.";
         tr.appendChild(td);
         tableBody.appendChild(tr);
@@ -433,6 +435,7 @@ function loadData() {
           }
           tr.appendChild(td);
         });
+        tr.appendChild(photoCell(row));
         tableBody.appendChild(tr);
       });
     }
@@ -451,8 +454,62 @@ function loadData() {
       return isNaN(d) ? dateString : d.toLocaleDateString("en-US");
     }
 
+
+    // ---- Fold photos: Drive photos saved by the fold form, listed by NewFormFoldsSubmit ?action=photos ----
+    const foldPhotosURL = "https://script.google.com/macros/s/AKfycbwXHl1Pp9_JX93hamXEduNQJNHCumC3P-tCI2EVD0g_-P5SGP_zVFUmBwi-g2AaHmIboA/exec?action=photos";
+    let foldPhotosByJO = {};
+    function normJO(v) { return String(v == null ? "" : v).replace(/^'/, "").trim().replace(/^0+/, ""); }
+    function joColIndex() {
+      const i = headers.findIndex(h => /^jo/i.test(String(h).trim()));
+      return i >= 0 ? i : 1;
+    }
+    function thumbURL(id, w) { return "https://drive.google.com/thumbnail?id=" + encodeURIComponent(id) + "&sz=w" + w; }
+    function photoCell(row) {
+      const td = document.createElement("td");
+      const list = foldPhotosByJO[normJO(row[joColIndex()])];
+      if (list && list.length) {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = "\uD83D\uDCF7 " + list.length;
+        b.style.cssText = "padding:4px 10px;border-radius:8px;border:1px solid #007aff;background:#e5f1ff;color:#007aff;font-weight:600;cursor:pointer;";
+        b.onclick = function () { openFoldPhotos(row[joColIndex()], list); };
+        td.appendChild(b);
+      }
+      return td;
+    }
+    function openFoldPhotos(jo, list) {
+      let m = document.getElementById("foldPhotoModal");
+      if (!m) {
+        m = document.createElement("div"); m.id = "foldPhotoModal";
+        m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9999;overflow:auto;padding:16px;";
+        m.onclick = function (e) { if (e.target === m) m.style.display = "none"; };
+        document.body.appendChild(m);
+      }
+      const bags = {};
+      list.forEach(p => { (bags[p.bag] = bags[p.bag] || []).push(p); });
+      let html = '<div style="max-width:720px;margin:0 auto;background:#fff;border-radius:16px;padding:16px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;"><strong>J.O. ' + String(normJO(jo)).replace(/[<>&]/g, "") + ' photos</strong>' +
+        '<button type="button" onclick="document.getElementById(\'foldPhotoModal\').style.display=\'none\'" style="border:none;background:#eee;border-radius:8px;padding:6px 12px;">Close</button></div>';
+      Object.keys(bags).sort((a, b) => a - b).forEach(b => {
+        html += '<div style="margin-top:12px;font-weight:600;">Bag #' + Number(b) + '</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">';
+        bags[b].forEach(p => {
+          const id = String(p.id).replace(/[^A-Za-z0-9_-]/g, "");
+          html += '<a href="' + thumbURL(id, 1600) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + thumbURL(id, 400) + '" style="width:140px;height:140px;object-fit:cover;border-radius:10px;background:#eee;"></a>';
+        });
+        html += '</div>';
+      });
+      m.innerHTML = html + '</div>'; m.style.display = "block";
+    }
+    function loadFoldPhotos() {
+      fetch(foldPhotosURL).then(r => r.json()).then(d => {
+        foldPhotosByJO = {};
+        (d.rows || []).forEach(p => { (foldPhotosByJO[normJO(p.jo)] = foldPhotosByJO[normJO(p.jo)] || []).push(p); });
+        if (currentDataRows.length) { renderTable({ rows: currentDataRows }); }
+      }).catch(e => console.error("Fold photos not loaded", e));
+    }
+
     // Load table initially
     loadData();
+    loadFoldPhotos();
 
 function switchToWalangLog() {
   loadingWalangLog = true;
