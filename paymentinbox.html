@@ -256,7 +256,7 @@
 // ====================================================================
 //  CONFIG
 // ====================================================================
-const PAGE_VERSION = "2026-12-31-1";
+const PAGE_VERSION = "2026-12-31-2";
 // An older copy of this page kept by the phone is replaced by the newest one (checked at start and every 5 minutes).
 async function checkVersion() {
   try {
@@ -1108,7 +1108,7 @@ async function confirmUpload(uploadId, decision, btn, note) {
   confirming.add(uploadId);
   const label = btn.textContent; btn.disabled = true;
   rerender();                      // both buttons of this upload turn gray and stay gray (also if the table is redrawn)
-  if (decision === "confirm") { toast("Saving… this can take 1–2 minutes. Please do not press it again.", 8000); }
+  if (decision === "confirm") { toast("Saving… please do not press it again.", 5000); }
   let r = await api("inboxConfirm", { uploadId, decision, note: note || "" }, 280000).catch(() => null);
   if (!r) {
     // no answer: the server may still be saving. Look at the upload for up to 3 minutes before saying anything.
@@ -1125,6 +1125,7 @@ async function confirmUpload(uploadId, decision, btn, note) {
     if (!r) r = { result: "error", error: "No answer from the server yet. Do not press Confirm again; reload this page in a minute and check the status." };
   }
   confirming.delete(uploadId);
+  if (r.result === "success" && decision === "confirm") api("inboxKickSaves", {}, 280000).catch(() => {});   // starts the Delivery write now (it runs in the background, nothing to wait for)
   if (r.result !== "success") toast(r.error || "Could not save.", 9000); else toast(decision === "confirm" ? "Saved." : "Sent for review.");
   btn.disabled = false; btn.textContent = label; rerender(); reloadAll();
 }

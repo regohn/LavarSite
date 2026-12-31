@@ -73,6 +73,7 @@ function paymentInboxPost_(e) {
 
     if (action === 'inboxLogout') { CacheService.getScriptCache().remove('pi_sess_' + p.token); return piJson_({ result: 'success' }); }
     if (action === 'inboxKick') { piRunQueue_(true); return piJson_({ result: 'success' }); }
+    if (action === 'inboxKickSaves') { piRunQueuedSaves(); return piJson_({ result: 'success' }); }      // the page starts the waiting Delivery writes at once, no waiting for Google's timer
     if (action === 'inboxMaster') return piJson_(piMaster_(p, sess));
     if (action === 'inboxRefVerify') return piJson_(piRefVerify_(p, sess));
     if (action === 'inboxAssocList') return piJson_(piAssocList_(p, sess));
