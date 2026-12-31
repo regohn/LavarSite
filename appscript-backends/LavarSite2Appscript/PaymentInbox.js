@@ -62,6 +62,7 @@ function paymentInboxPost_(e) {
     if (action === 'appReadPayment') return piJson_(piAppAliases_(piAppReadPayment_(p)));
     if (action === 'appSavePayment') return piJson_(piAppAliases_(piAppReadPayment_(p, true)));
     if (action === 'appDeliveryFor') return piJson_(piAppDeliveryFor_(p));
+    if (action === 'appMaster') return piJson_(piAppMaster_(p));
     if (action === 'appPushJos') return piJson_(piAppPushJos_(p));
     if (action === 'appAssociationsSince') return piJson_(piAppAssocSince_(p));
     if (action === 'appAssociationsFor') return piJson_(piAppAssocFor_(p));
@@ -3012,6 +3013,60 @@ function piAppAliases_(o) {
   o.reference = o.refNo = o.ref || ''; o.txnDate = o.date || ''; o.type = o.readType || '';
   o.name = o.sender = o.recipient = o.name || '';
   return o;
+}
+
+// ------------------------------------------------------------------
+//  Shop app Master tab: appMaster {key, from?, to?, status?, limit?, history?}  READ ONLY, nothing is changed.
+//  Same rows as inboxMaster (every upload in every status: Saved, NeedsReview, Rejected, ReadyToConfirm, Saving ...), with a date range.
+//    from, to : Manila dates YYYY-MM-DD (inclusive, both optional)
+//    status   : comma list, e.g. "Saved,NeedsReview" (optional)
+//    limit    : max rows, default 2000, at most 5000
+//    history  : "1" also returns the older Delivery rows that were not made in Delivery Chat (hist rows, status "History")
+//  Answer: { ok, staff:[names], rows:[same fields as inboxMaster rows], count, truncated, history:[...] (only with history=1) }
+// ------------------------------------------------------------------
+function piAppMaster_(p) {
+  if (!piAppKeyOk_(p)) return { ok: false, error: 'Not allowed.' };
+  var from = /^\d{4}-\d{2}-\d{2}$/.test(String(p.from || '')) ? String(p.from) : '';
+  var to = /^\d{4}-\d{2}-\d{2}$/.test(String(p.to || '')) ? String(p.to) : '';
+  var want = {}, anyStatus = false;
+  String(p.status || '').split(',').forEach(function (x) { x = x.trim(); if (x) { want[x] = true; anyStatus = true; } });
+  var limit = Math.max(1, Math.min(5000, parseInt(p.limit, 10) || 2000));
+  var inRange = function (iso) {
+    if (!from && !to) return true;
+    if (!iso) return false;
+    var day = Utilities.formatDate(new Date(iso), 'Asia/Manila', 'yyyy-MM-dd');
+    return (!from || day >= from) && (!to || day <= to);
+  };
+  var types = {};
+  piReadAll_(PI_TAB_PINS, PI_PIN_HEADERS).rows.forEach(function (r) { var n = String(r.Username || r.Name || '').trim(); if (n) types[n] = piUserType_(r.UserType); });
+  var chats = {};
+  piReadAll_(PI_TAB_CHATS, PI_CHAT_HEADERS).rows.forEach(function (c) { chats[String(c.ChatID)] = c; });
+  var sbWait = piSbWaitingInfo_().waiting;
+  var rows = [];
+  piReadAll_(PI_TAB_MSGS, PI_MSG_HEADERS).rows.forEach(function (m) {
+    if (m.Kind !== 'upload' || m.Status === 'Deleted') return;
+    var c = chats[String(m.ChatID)];
+    if (!c || String(c.Status) === 'Deleted') return;
+    var status = String(m.Status || '');
+    if (anyStatus && !want[status]) return;
+    var time = piIso_(m.Time);
+    if (!inRange(time)) return;
+    var pay = null;
+    try { var arr = m.Payments ? JSON.parse(m.Payments) : []; pay = arr[0] || null; } catch (e) { /* ignore */ }
+    var who = String(m.Sender || '');
+    rows.push({ msgId: m.MsgID, chatId: m.ChatID, time: time, uploader: who, userType: types[who] || 'staff',
+      jos: String(m.JOs), customer: String(m.Customer || c.Customer || ''), ref: pay ? String(pay.ref || '') : '',
+      amount: pay && pay.amount !== undefined && pay.amount !== '' ? Number(pay.amount) : null, paymentType: String(m.PaymentType || (pay ? pay.paymentType : '') || ''), paymentTypeLabel: piPayLabel_(String(m.PaymentType || (pay ? pay.paymentType : '') || '')),
+      serviceType: String(m.ServiceType || ''), status: status, confirmedBy: String(m.ConfirmedBy || ''), note: String(m.Note || ''), sheetWait: !!sbWait[String(m.MsgID)],
+      pictureIds: m.PictureIDs ? String(m.PictureIDs).split(',') : [] });
+  });
+  rows.sort(function (a, b) { return a.time < b.time ? 1 : -1; });
+  var out = { ok: true, staff: Object.keys(types).sort(), count: rows.length, truncated: rows.length > limit, rows: rows.slice(0, limit) };
+  if (String(p.history || '') === '1') {
+    var h = piMasterHistory_({}, { userType: 'admin' });
+    out.history = h && h.result === 'success' ? (h.rows || []).filter(function (r) { return inRange(r.time); }).slice(0, limit) : [];
+  }
+  return out;
 }
 
 function piAppKeyOk_(p) {
