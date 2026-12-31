@@ -1450,8 +1450,10 @@ function piWritePayment_(jo, customer, pay, flags, who, pictureUrls, note, extra
   if (noReq !== null) base.deliverednorequest = noReq;
   var rowData = d.headers.map(function (h, i) { return base[norm[i]] !== undefined ? base[norm[i]] : ''; });
   var dest = piTime_('w_lastrow', function () { return sh.getLastRow() + 1; });
-  if (refIdx > -1) piTime_('w_numformat', function () { sh.getRange(dest, refIdx + 1).setNumberFormat('@'); });
+  // The ref stays text without a separate setNumberFormat call (that one call alone took 35-45 s on this sheet): a leading apostrophe makes Sheets keep digits as text.
+  if (refIdx > -1 && typeof rowData[refIdx] === 'string' && /^[0-9.eE+\-]+$/.test(rowData[refIdx])) rowData[refIdx] = "'" + rowData[refIdx];
   piTime_('w_setvalues', function () { sh.getRange(dest, 1, 1, rowData.length).setValues([rowData]); });
+  piTime_('w_flush', function () { SpreadsheetApp.flush(); });
 
   var dnr = col('deliverednorequest');
   var tFormulas = Date.now();
